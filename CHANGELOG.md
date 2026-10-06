@@ -1,5 +1,32 @@
 # Changelog
 
+## 2026-10-06 — Password management: case-insensitive email, change password, password reset
+
+### Case-insensitive email
+- **Problem:** Rejestracja i logowanie były case-sensitive — "User@example.com" i "user@example.com" to dwa różne konta.
+- **Zmiany w [`src/auth/routes.ts`](src/auth/routes.ts):**
+  - `email.toLowerCase()` przy sprawdzaniu duplikatu w rejestracji
+  - `email.toLowerCase()` przy zapisie nowego użytkownika
+  - `email.toLowerCase()` przy szukaniu użytkownika w loginie
+
+### Zmiana hasła — `PUT /api/auth/password`
+- **Nowy endpoint** w [`src/auth/routes.ts`](src/auth/routes.ts) — wymaga autoryzacji sesji, weryfikuje `currentPassword` przez `bcrypt.compare`, zapisuje nowy hash.
+- Sesja pozostaje aktywna po zmianie hasła.
+
+### Reset hasła — `POST /api/auth/forgot-password` i `POST /api/auth/reset-password`
+- **Nowa zależność:** `nodemailer` — wysyłka emaili przez SMTP
+- **Nowa tabela:** [`src/db/schema/password_reset_tokens.ts`](src/db/schema/password_reset_tokens.ts) — token + userId + expiresAt + used
+- **Nowy serwis:** [`src/email/service.ts`](src/email/service.ts) — wysyłka emaili z linkiem resetującym (w dev loguje do konsoli)
+- **Nowe endpointy** w [`src/auth/routes.ts`](src/auth/routes.ts):
+  - `POST /api/auth/forgot-password` — generuje token, wysyła email (zawsze zwraca 200 — ochrona przed enumeracją emaili)
+  - `POST /api/auth/reset-password` — weryfikuje token, zmienia hasło, oznacza token jako użyty
+- **Nowe zmienne `.env`:** `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `APP_URL`
+
+### Testy
+- **Nowy plik:** [`src/auth/routes.spec.ts`](src/auth/routes.spec.ts) — 13 testów dla case-insensitivity, change password, forgot-password, reset-password
+
+---
+
 ## 2026-10-05 — Refaktor lesson execution + cleanup emitCommand
 
 ### Refaktor lesson execution
