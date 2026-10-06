@@ -15,3 +15,6 @@ export type { ExerciseResult, NewExerciseResult } from "./exercise_results.js";
 
 export { chatThreads } from "./chat_threads.js";
 export type { ChatThread, NewChatThread } from "./chat_threads.js";
+
+export { passwordResetTokens } from "./password_reset_tokens.js";
+export type { PasswordResetToken, NewPasswordResetToken } from "./password_reset_tokens.js";
