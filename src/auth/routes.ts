@@ -1,8 +1,11 @@
 import { Router } from "express";
 import bcrypt from "bcrypt";
+import crypto from "crypto";
 import { db } from "../db/client.js";
 import { users } from "../db/schema/users.js";
-import { eq } from "drizzle-orm";
+import { passwordResetTokens } from "../db/schema/password_reset_tokens.js";
+import { emailService } from "../email/service.js";
+import { eq, and, gt } from "drizzle-orm";
 import { requireAuth } from "../auth/middleware.js";
 
 export const authRouter = Router();
@@ -166,6 +169,101 @@ authRouter.put("/password", requireAuth, async (req, res) => {
     res.json({ ok: true });
   } catch (error) {
     console.error("Change password error:", error);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// POST /api/auth/forgot-password
+authRouter.post("/forgot-password", async (req, res) => {
+  try {
+    const { email } = req.body;
+
+    if (!email || typeof email !== "string") {
+      res.status(400).json({ error: "Email is required" });
+      return;
+    }
+
+    const normalizedEmail = email.toLowerCase();
+
+    const [user] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.email, normalizedEmail))
+      .limit(1);
+
+    // Zawsze zwracamy 200 — ochrona przed enumeracją emaili
+    if (!user) {
+      res.json({ ok: true });
+      return;
+    }
+
+    // Generuj token
+    const token = crypto.randomUUID();
+    const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 godzina
+
+    await db.insert(passwordResetTokens).values({
+      userId: user.id,
+      token,
+      expiresAt,
+    });
+
+    // Wyślij email (w dev loguje do konsoli)
+    await emailService.sendPasswordResetEmail(normalizedEmail, token);
+
+    res.json({ ok: true });
+  } catch (error) {
+    console.error("Forgot password error:", error);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// POST /api/auth/reset-password
+authRouter.post("/reset-password", async (req, res) => {
+  try {
+    const { token, newPassword } = req.body;
+
+    if (!token || typeof token !== "string") {
+      res.status(400).json({ error: "Token is required" });
+      return;
+    }
+
+    if (!newPassword || typeof newPassword !== "string") {
+      res.status(400).json({ error: "New password is required" });
+      return;
+    }
+
+    const [resetToken] = await db
+      .select()
+      .from(passwordResetTokens)
+      .where(
+        and(
+          eq(passwordResetTokens.token, token),
+          eq(passwordResetTokens.used, false),
+          gt(passwordResetTokens.expiresAt, new Date()),
+        ),
+      )
+      .limit(1);
+
+    if (!resetToken) {
+      res.status(400).json({ error: "Invalid or expired token" });
+      return;
+    }
+
+    const newHash = await bcrypt.hash(newPassword, 12);
+
+    await db
+      .update(users)
+      .set({ passwordHash: newHash, updatedAt: new Date() })
+      .where(eq(users.id, resetToken.userId));
+
+    await db
+      .update(passwordResetTokens)
+      .set({ used: true })
+      .where(eq(passwordResetTokens.id, resetToken.id));
+
+    res.json({ ok: true });
+  } catch (error) {
+    console.error("Reset password error:", error);
     res.status(500).json({ error: "Internal server error" });
   }
 });
