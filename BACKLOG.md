@@ -123,3 +123,39 @@
   - Frontend: wyświetlić aktywny krok w osobnym panelu (nie w czacie)
   - Testy: sprawdzić czy odpowiedzi AI zawierają strukturę kroków
 - **Blocked by:** Frontendowa implementacja panelu lekcji (P26 w BACKLOG.md frontendu)
+
+---
+
+## Auth — Password Management
+
+**Plan:** [`plans/password-change-and-case-insensitive-email.md`](plans/password-change-and-case-insensitive-email.md)
+
+### [ ] P01 — Normalizacja email (case-insensitive)
+- **Problem:** Rejestracja i logowanie używają `eq(users.email, email)` który w PostgreSQL jest case-sensitive. "User@example.com" i "user@example.com" to dwa różne konta.
+- **Rozwiązanie:** `email.toLowerCase()` przy zapisie i przy wyszukiwaniu w [`src/auth/routes.ts`](src/auth/routes.ts) (3 miejsca).
+- **Blocked by:** —
+
+### [ ] P02 — Zmiana hasła (PUT /api/auth/password)
+- **Problem:** Brak endpointu do zmiany hasła przez zalogowanego użytkownika.
+- **Rozwiązanie:** Nowy endpoint w [`src/auth/routes.ts`](src/auth/routes.ts) — wymaga `requireAuth`, weryfikuje `currentPassword` przez `bcrypt.compare`, zapisuje nowy hash.
+- **Blocked by:** P01
+
+### [ ] P03 — Tabela password_reset_tokens + nodemailer
+- **Problem:** Brak tabeli do przechowywania tokenów resetowania hasła i brak biblioteki do wysyłania emaili.
+- **Rozwiązanie:** Nowa schema Drizzle [`src/db/schema/password_reset_tokens.ts`](src/db/schema/password_reset_tokens.ts) + `npm install nodemailer`.
+- **Blocked by:** P02
+
+### [ ] P04 — Endpointy forgot-password i reset-password
+- **Problem:** Brak możliwości zresetowania hasła przez email.
+- **Rozwiązanie:** Nowy serwis [`src/email/service.ts`](src/email/service.ts) (nodemailer) + endpointy `POST /api/auth/forgot-password` i `POST /api/auth/reset-password` w [`src/auth/routes.ts`](src/auth/routes.ts).
+- **Blocked by:** P03
+
+### [ ] P05 — Testy auth
+- **Problem:** Brak testów dla nowych funkcji auth.
+- **Rozwiązanie:** Nowy plik [`src/auth/routes.spec.ts`](src/auth/routes.spec.ts) — testy dla case-insensitivity, change password, forgot-password, reset-password.
+- **Blocked by:** P04
+
+### [ ] P06 — CHANGELOG + zmienne .env
+- **Problem:** Brak wpisu w CHANGELOG i brak zmiennych SMTP w konfiguracji.
+- **Rozwiązanie:** Aktualizacja [`CHANGELOG.md`](CHANGELOG.md) + dodanie `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `APP_URL` do `.env`.
+- **Blocked by:** P05

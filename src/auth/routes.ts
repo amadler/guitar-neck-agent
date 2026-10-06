@@ -3,6 +3,7 @@ import bcrypt from "bcrypt";
 import { db } from "../db/client.js";
 import { users } from "../db/schema/users.js";
 import { eq } from "drizzle-orm";
+import { requireAuth } from "../auth/middleware.js";
 
 export const authRouter = Router();
 
@@ -31,7 +32,7 @@ authRouter.post("/register", async (req, res) => {
       return;
     }
 
-    const existing = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    const existing = await db.select().from(users).where(eq(users.email, email.toLowerCase())).limit(1);
     if (existing.length > 0) {
       res.status(409).json({ error: "Email already registered" });
       return;
@@ -41,7 +42,7 @@ authRouter.post("/register", async (req, res) => {
 
     const [user] = await db
       .insert(users)
-      .values({ email, passwordHash })
+      .values({ email: email.toLowerCase(), passwordHash })
       .returning({ id: users.id, email: users.email });
 
     req.session.userId = user.id;
@@ -83,7 +84,7 @@ authRouter.post("/login", async (req, res) => {
       return;
     }
 
-    const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    const [user] = await db.select().from(users).where(eq(users.email, email.toLowerCase())).limit(1);
     if (!user) {
       res.status(401).json({ error: "Invalid email or password" });
       return;
@@ -121,4 +122,50 @@ authRouter.post("/logout", (req, res) => {
     res.clearCookie("connect.sid");
     res.json({ ok: true });
   });
+});
+
+// PUT /api/auth/password
+authRouter.put("/password", requireAuth, async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body;
+
+    if (!currentPassword || typeof currentPassword !== "string") {
+      res.status(400).json({ error: "Current password is required" });
+      return;
+    }
+
+    if (!newPassword || typeof newPassword !== "string") {
+      res.status(400).json({ error: "New password is required" });
+      return;
+    }
+
+    const [user] = await db
+      .select({ passwordHash: users.passwordHash })
+      .from(users)
+      .where(eq(users.id, req.session.userId!))
+      .limit(1);
+
+    if (!user) {
+      res.status(401).json({ error: "Current password is incorrect" });
+      return;
+    }
+
+    const valid = await bcrypt.compare(currentPassword, user.passwordHash);
+    if (!valid) {
+      res.status(401).json({ error: "Current password is incorrect" });
+      return;
+    }
+
+    const newHash = await bcrypt.hash(newPassword, 12);
+
+    await db
+      .update(users)
+      .set({ passwordHash: newHash, updatedAt: new Date() })
+      .where(eq(users.id, req.session.userId!));
+
+    res.json({ ok: true });
+  } catch (error) {
+    console.error("Change password error:", error);
+    res.status(500).json({ error: "Internal server error" });
+  }
 });
