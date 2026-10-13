@@ -11,10 +11,13 @@ Backend używa `express-session` z `connect-pg-simple`. Sesja jest przechowywana
 
 | Metoda | Endpoint | Body | Response | Uwagi |
 |--------|----------|------|----------|-------|
-| `POST` | `/api/auth/register` | `{ email, password }` | `{ user: { id, email } }` | Automatycznie zakłada sesję |
-| `POST` | `/api/auth/login` | `{ email, password }` | `{ user: { id, email } }` | Automatycznie zakłada sesję |
+| `POST` | `/api/auth/register` | `{ email, password }` | `201 — { user: { id, email } }` | Automatycznie zakłada sesję; email zapisany lowercase |
+| `POST` | `/api/auth/login` | `{ email, password }` | `{ user: { id, email } }` | Automatycznie zakłada sesję; email case-insensitive |
 | `POST` | `/api/auth/logout` | — | `{ ok: true }` | Niszczy sesję |
 | `GET` | `/api/me` | — | `{ user: { id, email } }` | Wymaga auth, zwraca 401 jeśli nie zalogowany |
+| `PUT` | `/api/auth/password` | `{ currentPassword, newPassword }` | `{ ok: true }` | Wymaga auth; zmiana hasła zalogowanego usera |
+| `POST` | `/api/auth/forgot-password` | `{ email }` | `{ ok: true }` | Publiczny; zawsze 200 — brak enumeracji emaili |
+| `POST` | `/api/auth/reset-password` | `{ token, newPassword }` | `{ ok: true }` | Publiczny; token jednorazowy, ważny 1h |
 
 ### Zmiany w Angular
 
@@ -26,6 +29,76 @@ Backend używa `express-session` z `connect-pg-simple`. Sesja jest przechowywana
 ```typescript
 // app.module.ts lub standalone config
 provideHttpClient(withCredentials())
+```
+
+### 1A. Zmiana i reset hasła — nowe endpointy (od 2026-10-06)
+
+> Źródło kontraktów: [`src/auth/routes.ts`](src/auth/routes.ts), [`src/auth/middleware.ts`](src/auth/middleware.ts), [`src/email/service.ts`](src/email/service.ts), testy w [`src/auth/routes.spec.ts`](src/auth/routes.spec.ts).
+
+#### `PUT /api/auth/password` — zmiana hasła (wymaga sesji)
+
+- **Body:** `{ currentPassword: string, newPassword: string }`
+- **Sukces:** `200 — { ok: true }` — sesja pozostaje aktywna, nie trzeba logować się ponownie.
+- **Błędy:**
+
+  | Status | Body `{ error }` | Znaczenie |
+  |--------|------------------|-----------|
+  | 401 | `"Unauthorized"` | Brak/nieaktywna sesja — przekieruj na login |
+  | 401 | `"Current password is incorrect"` | Obecne hasło nie pasuje |
+  | 400 | `"Current password is required"` / `"New password is required"` | Brak pola w body |
+
+- Backend **nie waliduje** długości/siły nowego hasła — walidację robi FE (np. min 8 znaków, komunikat po stronie formularza).
+
+#### `POST /api/auth/forgot-password` — wyślij link resetujący (publiczny)
+
+- **Body:** `{ email: string }`
+- **Sukces:** `200 — { ok: true }` — **zawsze**, nawet gdy email nie istnieje (ochrona przed enumeracją). FE zawsze pokazuje "Sprawdź skrzynkę".
+- **Błąd:** `400 — { error: "Email is required" }`
+- **Działanie:** email normalizowany do lowercase; jeśli user istnieje — backend generuje token (UUID, ważny 1h), zapisuje go i wysyła email z linkiem.
+- **Link resetujący:** `{APP_URL}/reset-password?token={token}` — domyślnie `http://localhost:4200/reset-password?token=...`. W dev (`NODE_ENV !== production`) link jest **logowany do konsoli backendu** zamiast wysłany — do testów można go stamtąd skopiować.
+
+#### `POST /api/auth/reset-password` — ustaw nowe hasło (publiczny)
+
+- **Body:** `{ token: string, newPassword: string }`
+- **Sukces:** `200 — { ok: true }` — token oznaczony jako użyty (jednorazowy). Sesja **nie jest** zakładana — user loguje się nowym hasłem.
+- **Błędy:**
+
+  | Status | Body `{ error }` | Znaczenie |
+  |--------|------------------|-----------|
+  | 400 | `"Token is required"` | Brak tokena |
+  | 400 | `"New password is required"` | Brak nowego hasła |
+  | 400 | `"Invalid or expired token"` | Token nie istnieje, wygasł (1h) lub już użyty |
+
+#### Co zrobić w Angular
+
+1. **Route `/reset-password`** — czyta `token` z query parama (`ActivatedRoute.queryParamMap`), pola hasło + potwierdzenie → `POST /api/auth/reset-password`.
+2. **Route `/forgot-password`** — pole email → `POST /api/auth/forgot-password`; po wysłaniu zawsze komunikat "Sprawdź skrzynkę" + link powrotu do loginu. Link "Zapomniałem hasła?" na stronie logowania.
+3. **ResetPasswordPage stany:** formularz → sukces (redirect na login z informacją) / błąd `Invalid or expired token` (stan "link wygasł lub już użyty" + przycisk "Wyślij nowy link" prowadzący do `/forgot-password`).
+4. **ChangePassword** — sekcja w Settings: `currentPassword` + `newPassword` (+ potwierdzenie) → `PUT /api/auth/password`; na 401 pokaż komunikat o błędnym obecnym haśle, na 200 informację o sukcesie.
+5. **Auth guard** — `PUT /api/auth/password` i pozostałe wymagające auth endpointy zwracają `401 { error: "Unauthorized" }` bez sesji; traktuj tak samo jak 401 z `/api/me` (redirect na login).
+
+#### Przepływ resetu hasła
+
+```mermaid
+sequenceDiagram
+    participant U as Użytkownik
+    participant F as Frontend Angular
+    participant API as Backend API
+
+    U->>F: Klik Zapomniałem hasła
+    F->>API: POST /api/auth/forgot-password email
+    API-->>F: 200 ok true zawsze
+    F-->>U: Sprawdź skrzynkę email
+
+    U->>F: Klik link /reset-password token
+    F->>API: POST /api/auth/reset-password token newPassword
+    alt Token niepoprawny lub wygasły
+        API-->>F: 400 Invalid or expired token
+        F-->>U: Pokaż stan błędu linku + wyślij nowy link
+    else Token poprawny
+        API-->>F: 200 ok true
+        F-->>U: Przekieruj na login, hasło zmienione
+    end
 ```
 
 ## 2. Chat — zmiany w ChatRequestBody
@@ -102,6 +175,11 @@ export class AgentApiService {
   logout() { ... }
   getMe() { ... }
 
+  // Password management
+  changePassword(currentPassword: string, newPassword: string) { ... }  // PUT /api/auth/password
+  requestPasswordReset(email: string) { ... }                           // POST /api/auth/forgot-password
+  resetPassword(token: string, newPassword: string) { ... }             // POST /api/auth/reset-password
+
   // Credentials
   saveOpenRouterKey(apiKey: string) { ... }
   getOpenRouterStatus() { ... }
@@ -123,7 +201,10 @@ export class AgentApiService {
 | **HttpClient** | Dodać `withCredentials()` globalnie |
 | **AgentApiService** | URL z environment, dodać metody auth + credentials + progress |
 | **Auth guard** | Sprawdzać `GET /api/me` przed chatem |
-| **Login/Register page** | Nowe UI (lub przerobić istniejące na nowe endpointy) |
+| **Login/Register page** | Nowe UI (lub przerobić istniejące na nowe endpointy); register zwraca 201, email traktowany case-insensitive |
+| **Change password** | Sekcja w Settings — `PUT /api/auth/password` |
+| **Forgot password** | Link na loginie + page `/forgot-password` — `POST /api/auth/forgot-password`, zawsze komunikat sukcesu |
+| **Reset password** | Nowe route `/reset-password` z `?token=` — `POST /api/auth/reset-password`, obsłuż błąd wygasłego tokena |
 | **Settings page** | Nowe UI dla klucza OpenRouter |
 | **Progress tracking** | Wysyłać `PUT /api/progress/:lessonId` po każdej zmianie |
 | **Exercise results** | Wysyłać `POST /api/progress/exercises/result` po ćwiczeniu |

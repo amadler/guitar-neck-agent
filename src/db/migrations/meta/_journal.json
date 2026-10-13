@@ -15,6 +15,13 @@
       "when": 1789942931094,
       "tag": "0001_shocking_vivisector",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1791903492290,
+      "tag": "0002_chemical_paibok",
+      "breakpoints": true
     }
   ]
 }
