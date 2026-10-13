@@ -16,13 +16,6 @@ export const emailService = {
   async sendPasswordResetEmail(recipientEmail: string, token: string): Promise<void> {
     const resetUrl = `${process.env.APP_URL ?? "http://localhost:4200"}/reset-password?token=${token}`;
 
-    // W dev: loguj do konsoli zamiast wysyłać
-    if (process.env.NODE_ENV !== "production") {
-      console.log("[EMAIL] Password reset link:", resetUrl);
-      console.log("[EMAIL] Token:", token);
-      return;
-    }
-
     const transporter = getTransporter();
     await transporter.sendMail({
       from: process.env.SMTP_FROM ?? "noreply@gitarneck.pl",

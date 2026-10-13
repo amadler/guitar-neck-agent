@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-10-13 — Emails wysyłane we wszystkich środowiskach (w tym dev)
+
+### Zmiana
+- **Usunięto dev-guard** w [`src/email/service.ts`](src/email/service.ts) — wcześniej w trybie dev email był tylko logowany do konsoli zamiast wysyłany. Teraz `nodemailer` wysyła email przez SMTP w każdym środowisku (`NODE_ENV` nie ma znaczenia).
+- **Nowy plik:** [`.env.example`](.env.example) — szablon z wszystkimi zmiennymi, w tym SMTP (README już go wymagał, ale plik nie istniał).
+- **Aktualizacja:** [`README.md`](README.md) — udokumentowane zmienne SMTP i opcje lokalnego odbioru emaili (Mailpit / realny SMTP).
+- **Wymagana konfiguracja:** aby maile faktycznie docierały, ustaw prawdziwe `SMTP_USER` / `SMTP_PASS` / `SMTP_HOST` w `.env` (lub użyj lokalnego Mailpita na porcie 1025).
+
+---
+
 ## 2026-10-06 — Password management: case-insensitive email, change password, password reset
 
 ### Case-insensitive email

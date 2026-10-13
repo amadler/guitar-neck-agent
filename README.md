@@ -66,6 +66,19 @@ Optional:
 - `PORT` — Server port (default: `3001`)
 - `CORS_ORIGIN` — CORS origin for development (default: `http://localhost:4200,http://127.0.0.1:4200`)
 
+Email (password reset):
+- `SMTP_HOST` — SMTP server host (default: `localhost`)
+- `SMTP_PORT` — SMTP server port (default: `587`)
+- `SMTP_SECURE` — `true` for SSL/TLS (port 465), `false` for STARTTLS (default: `false`)
+- `SMTP_USER` — SMTP username
+- `SMTP_PASS` — SMTP password
+- `SMTP_FROM` — Sender address (default: `noreply@gitarneck.pl`)
+- `APP_URL` — Frontend base URL used in reset links (default: `http://localhost:4200`)
+
+> Emails are sent via SMTP in **all** environments (including dev). To receive emails locally,
+> configure a real SMTP provider (Gmail, Brevo, Mailgun, ...) or run a local catch-all
+> like [Mailpit](https://mailpit.axllent.org/) (SMTP on `localhost:1025`, UI on `http://localhost:8025`).
+
 ### Database Setup
 
 The app requires PostgreSQL. The recommended way is via Docker:
