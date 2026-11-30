@@ -1,0 +1,33 @@
+# Production Caddyfile for guitar-app.amadler.pl
+# Serves Angular SPA as static files and proxies /api/* to backend
+
+guitar-app.amadler.pl {
+    # Angular SPA — pliki statyczne
+    root * /var/www/guitar-app
+    file_server
+
+    # API proxy
+    reverse_proxy /api/* backend:3001
+
+    # TLS od Let's Encrypt (automatycznie)
+    tls admin@amadler.pl
+
+    # CORS headers dla API
+    header /api/* {
+        Access-Control-Allow-Origin "https://guitar-app.amadler.pl"
+        Access-Control-Allow-Credentials "true"
+        Access-Control-Allow-Methods "GET, POST, PUT, DELETE, OPTIONS"
+        Access-Control-Allow-Headers "Content-Type, Cookie"
+    }
+
+    # SPA fallback — wszystkie ścieżki poza /api/ idą do index.html
+    @not_api {
+        not path /api/*
+    }
+    rewrite @not_api /index.html
+
+    # Logi
+    log {
+        output file /var/log/caddy/access.log
+    }
+}

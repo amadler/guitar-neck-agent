@@ -1,0 +1,32 @@
+# Exclude node_modules (will be installed in Docker build)
+node_modules/
+
+# Exclude environment files
+.env
+.env.local
+.env.*.local
+
+# Exclude test files
+*.spec.ts
+*.test.ts
+test-minimal.spec.ts
+
+# Exclude documentation and plans
+plans/
+docs/
+archived-plans-*.zip
+
+# Exclude git
+.git/
+.gitignore
+
+# Exclude IDE files
+.vscode/
+.idea/
+
+# Exclude OS files
+.DS_Store
+Thumbs.db
+
+# Exclude build output (we build in Docker)
+dist/

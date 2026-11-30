@@ -84,18 +84,24 @@
 
 ## VPS Deployment
 
-### [ ] Wdrożenie na VPS (Hetzner)
-- **Plan:** [`plans/vps-deployment-plan.md`](plans/vps-deployment-plan.md) — kompletny blueprint wdrożenia (odtworzony z git history).
-- **Stan:** Infrastruktura deweloperska (Docker Compose, Caddy, Dockerfile) gotowa. VPS nie utworzony.
-- **Do zrobienia:**
-  - Utworzenie VPS CX21 w Hetzner
-  - Konfiguracja SSH + firewall + fail2ban
-  - Instalacja Docker + Docker Compose
-  - Przygotowanie produkcyjnego docker-compose.yml (z n8n)
-  - Przygotowanie produkcyjnego Caddyfile (z routowaniem na API + n8n)
-  - Konfiguracja DNS (api.gitarneck.pl, n8n.gitarneck.pl → IP VPS)
-  - Wdrożenie stacka + migracja bazy
-  - Automatyczne backupy + monitoring
+### [ ] Wdrożenie na VPS (Virterion)
+- **Plan:** [`plans/vps-deployment-plan.md`](plans/vps-deployment-plan.md) — blueprint wdrożenia na Virterion.
+- **Stan:** VPS już istnieje (Debian 13, 185.204.53.197). Domena `amadler.pl` kupiona.
+- **Do zrobienia (Faza 0):**
+  - Sprawdzić czy Docker jest zainstalowany na serwerze
+- **Do zrobienia (Faza 2 — pliki w repo):**
+  - Stworzyć [`docker-compose.prod.yml`](docker-compose.prod.yml) — stack: postgres + backend + caddy, bez n8n
+  - Stworzyć [`Caddyfile.prod`](Caddyfile.prod) — routing dla `guitar-app.amadler.pl` (SPA + API proxy)
+  - Dodać `ENV NODE_ENV=production` do [`Dockerfile`](Dockerfile)
+  - Stworzyć `.dockerignore`
+  - Stworzyć `scripts/backup.sh` + `scripts/restore.sh`
+- **Do zrobienia (Faza 3-7 — operacyjne):**
+  - DNS: `guitar-app.amadler.pl` → `185.204.53.197`
+  - Sklonować repo na VPS, skonfigurować `.env`
+  - Deploy stacka + migracja bazy
+  - Zbudować Angular SPA i skonfigurować Caddy do serwowania statik
+  - Backupy (pg_dump cron + snapshots Virterion)
+- **Blocker:** Brakujące pliki konfiguracyjne (Faza 2)
 
 ---
 
