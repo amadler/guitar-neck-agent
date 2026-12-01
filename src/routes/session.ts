@@ -3,7 +3,7 @@ import { requireAuth } from "../auth/middleware.js";
 import { db } from "../db/client.js";
 import { sessionState } from "../db/schema/session_state.js";
 import { chatThreads } from "../db/schema/chat_threads.js";
-import { eq, desc } from "drizzle-orm";
+import { eq, and, desc } from "drizzle-orm";
 
 export const sessionRouter = Router();
 
@@ -16,8 +16,10 @@ sessionRouter.get("/threads/by-lesson/:lessonId", requireAuth, async (req, res) 
     const [thread] = await db
       .select({ id: chatThreads.id })
       .from(chatThreads)
-      .where(eq(chatThreads.userId, userId))
-      .where(eq(chatThreads.lessonId, lessonId))
+      .where(and(
+        eq(chatThreads.userId, userId),
+        eq(chatThreads.lessonId, lessonId),
+      ))
       .orderBy(desc(chatThreads.createdAt))
       .limit(1);
 
