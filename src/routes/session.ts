@@ -2,9 +2,38 @@ import { Router } from "express";
 import { requireAuth } from "../auth/middleware.js";
 import { db } from "../db/client.js";
 import { sessionState } from "../db/schema/session_state.js";
-import { eq } from "drizzle-orm";
+import { chatThreads } from "../db/schema/chat_threads.js";
+import { eq, desc } from "drizzle-orm";
 
 export const sessionRouter = Router();
+
+// GET /api/chat/threads/by-lesson/:lessonId — znajdź ostatni wątek dla lekcji
+sessionRouter.get("/threads/by-lesson/:lessonId", requireAuth, async (req, res) => {
+  const userId = req.session.userId!;
+  const lessonId = req.params.lessonId;
+
+  try {
+    const [thread] = await db
+      .select({ id: chatThreads.id })
+      .from(chatThreads)
+      .where(eq(chatThreads.userId, userId))
+      .where(eq(chatThreads.lessonId, lessonId))
+      .orderBy(desc(chatThreads.createdAt))
+      .limit(1);
+
+    if (!thread) {
+      res.status(404).json({ error: "No thread found for this lesson" });
+      return;
+    }
+
+    res.json({ threadId: thread.id });
+  } catch (err) {
+    res.status(503).json({
+      error: "Database unavailable",
+      message: err instanceof Error ? err.message : "Unknown error",
+    });
+  }
+});
 
 // GET /api/chat/threads/:id/state — odczytaj zapisany stan
 sessionRouter.get("/threads/:id/state", requireAuth, async (req, res) => {
