@@ -2,6 +2,7 @@ import express from "express";
 import cors from "cors";
 import rateLimit from "express-rate-limit";
 import { chatRouter } from "./routes/chat.js";
+import { sessionRouter } from "./routes/session.js";
 import { db } from "./db/client.js";
 import { sessionMiddleware } from "./auth/middleware.js";
 import { authRouter } from "./auth/routes.js";
@@ -55,6 +56,7 @@ const authLimiter = rateLimit({
 app.use("/api/auth", authLimiter);
 
 app.use("/api/chat", chatRouter);
+app.use("/api/chat", sessionRouter);
 app.use("/api/auth", authRouter);
 app.use("/api", usersRouter);
 app.use("/api/credentials", credentialsRouter);

@@ -1,0 +1,108 @@
+import { Router } from "express";
+import { requireAuth } from "../auth/middleware.js";
+import { db } from "../db/client.js";
+import { sessionState } from "../db/schema/session_state.js";
+import { eq } from "drizzle-orm";
+
+export const sessionRouter = Router();
+
+// GET /api/chat/threads/:id/state — odczytaj zapisany stan
+sessionRouter.get("/threads/:id/state", requireAuth, async (req, res) => {
+  const userId = req.session.userId!;
+  const threadId = req.params.id;
+
+  try {
+    const [row] = await db
+      .select()
+      .from(sessionState)
+      .where(eq(sessionState.threadId, threadId))
+      .limit(1);
+
+    if (!row) {
+      res.status(404).json({ error: "No saved state for this thread" });
+      return;
+    }
+
+    if (row.userId !== userId) {
+      res.status(403).json({ error: "Thread does not belong to this user" });
+      return;
+    }
+
+    res.json({
+      domainState: row.domainState,
+      messages: row.messages,
+      lessonId: row.lessonId,
+      waitingForUser: row.waitingForUser,
+      exerciseId: row.exerciseId,
+    });
+  } catch (err) {
+    res.status(503).json({
+      error: "Database unavailable",
+      message: err instanceof Error ? err.message : "Unknown error",
+    });
+  }
+});
+
+// PUT /api/chat/threads/:id/state — zapisz snapshot stanu
+sessionRouter.put("/threads/:id/state", requireAuth, async (req, res) => {
+  const userId = req.session.userId!;
+  const threadId = req.params.id;
+  const { domainState, messages, lessonId, waitingForUser, exerciseId } = req.body;
+
+  if (!domainState || !messages) {
+    res.status(400).json({ error: "domainState and messages are required" });
+    return;
+  }
+
+  try {
+    await db
+      .insert(sessionState)
+      .values({
+        threadId,
+        userId,
+        domainState,
+        messages,
+        lessonId,
+        waitingForUser,
+        exerciseId,
+        updatedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: sessionState.threadId,
+        set: {
+          domainState,
+          messages,
+          lessonId,
+          waitingForUser,
+          exerciseId,
+          updatedAt: new Date(),
+        },
+      });
+
+    res.json({ success: true });
+  } catch (err) {
+    res.status(503).json({
+      error: "Database unavailable",
+      message: err instanceof Error ? err.message : "Unknown error",
+    });
+  }
+});
+
+// DELETE /api/chat/threads/:id/state — usuń zapisany stan
+sessionRouter.delete("/threads/:id/state", requireAuth, async (req, res) => {
+  const userId = req.session.userId!;
+  const threadId = req.params.id;
+
+  try {
+    await db
+      .delete(sessionState)
+      .where(eq(sessionState.threadId, threadId));
+
+    res.json({ success: true });
+  } catch (err) {
+    res.status(503).json({
+      error: "Database unavailable",
+      message: err instanceof Error ? err.message : "Unknown error",
+    });
+  }
+});
