@@ -30,6 +30,7 @@ chatRouter.post("/", requireAuth, async (req, res) => {
     text,
     domainState,
     lessonMode,
+    lessonId,
   } = req.body as ChatRequestBody;
 
   const userId = req.session.userId!;
@@ -50,8 +51,12 @@ chatRouter.post("/", requireAuth, async (req, res) => {
           return;
         }
       } else {
-        // Thread doesn't exist yet — create it
-        await db.insert(chatThreads).values({ id: threadId, userId });
+        // Thread doesn't exist yet — create it with lessonId
+        await db.insert(chatThreads).values({
+          id: threadId,
+          userId,
+          lessonId: lessonId ?? null,
+        });
       }
     }
   } catch (err) {

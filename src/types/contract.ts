@@ -160,6 +160,7 @@ export interface ChatRequestBody {
   text: string;
   domainState?: DomainState;
   lessonMode: boolean;
+  lessonId?: string;
 }
 
 export type ChatResponseEvent =
