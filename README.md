@@ -24,7 +24,7 @@ Angular SPA (guitar-neck-ui)          Node backend (guitar-neck-agent)
 
 ## Key Design Decisions
 
-- **Two repos**: `guitar-neck-ui` (Angular SPA on Cloudflare Workers) and `guitar-neck-agent` (Node on VPS)
+- **Two repos**: `guitar-neck-ui` (Angular SPA) and `guitar-neck-agent` (Node backend) — both on the same VPS behind Caddy
 - **Transport**: Fetch streaming with NDJSON (`application/x-ndjson`)
 - **One endpoint**: `POST /api/chat` with `type: 'message' | 'resume'`
 - **DomainCommand as contract**: Tools return serializable `DomainCommand` objects instead of executing them
@@ -220,9 +220,11 @@ src/
 
 ## Deployment
 
-Recommended: VPS (DigitalOcean, Hetzner) or Node platform (Railway, Fly.io).
+Aktualnie: **VPS Virterion** (`185.204.53.197`) z Docker Compose.
 
-Not compatible with Cloudflare Workers (needs full Node.js runtime for DeepAgents).
+Stack: Caddy (reverse proxy) → Node backend + PostgreSQL.
+
+Szczegółowa instrukcja: [`plans/vps-deployment-plan.md`](plans/vps-deployment-plan.md)
 
 ## Related
 
