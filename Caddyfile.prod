@@ -20,11 +20,8 @@ guitar-app.amadler.pl {
         Access-Control-Allow-Headers "Content-Type, Cookie"
     }
 
-    # SPA fallback — wszystkie ścieżki poza /api/ idą do index.html
-    @not_api {
-        not path /api/*
-    }
-    rewrite @not_api /index.html
+    # SPA fallback — pliki statyczne serwowane bezpośrednio, ścieżki SPA do index.html
+    try_files {path} /index.html
 
     # Logi
     log {
