@@ -2,12 +2,7 @@
 # Serves Angular SPA as static files and proxies /api/* to backend
 
 guitar-app.amadler.pl {
-    # Angular SPA — pliki statyczne
     root * /var/www/guitar-app
-    file_server
-
-    # API proxy
-    reverse_proxy /api/* backend:3001
 
     # TLS od Let's Encrypt (automatycznie)
     tls admin@amadler.pl
@@ -20,8 +15,16 @@ guitar-app.amadler.pl {
         Access-Control-Allow-Headers "Content-Type, Cookie"
     }
 
-    # SPA fallback — pliki statyczne serwowane bezpośrednio, ścieżki SPA do index.html
-    try_files {path} /index.html
+    # === API — proxy do backendu (MUSI być PRZED SPA) ===
+    handle /api/* {
+        reverse_proxy backend:3001
+    }
+
+    # === SPA — serwuj statyczne pliki, fallback do index.html ===
+    handle {
+        file_server
+        try_files {path} /index.html
+    }
 
     # Logi
     log {
