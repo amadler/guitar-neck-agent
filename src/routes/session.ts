@@ -116,16 +116,35 @@ sessionRouter.put("/threads/:id/state", requireAuth, async (req, res) => {
   }
 
   try {
-    // Verify ownership if a row already exists
+    // Verify ownership — check session_state first, then chat_threads for first write
     const [existing] = await db
       .select({ userId: sessionState.userId })
       .from(sessionState)
       .where(eq(sessionState.threadId, threadId))
       .limit(1);
 
-    if (existing && existing.userId !== userId) {
-      res.status(403).json({ error: "Thread does not belong to this user" });
-      return;
+    if (existing) {
+      if (existing.userId !== userId) {
+        res.status(403).json({ error: "Thread does not belong to this user" });
+        return;
+      }
+    } else {
+      // First write — check thread ownership from chat_threads
+      const [thread] = await db
+        .select({ userId: chatThreads.userId })
+        .from(chatThreads)
+        .where(eq(chatThreads.id, threadId))
+        .limit(1);
+
+      if (!thread) {
+        res.status(404).json({ error: "Thread not found" });
+        return;
+      }
+
+      if (thread.userId !== userId) {
+        res.status(403).json({ error: "Thread does not belong to this user" });
+        return;
+      }
     }
 
     await db

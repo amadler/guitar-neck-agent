@@ -130,6 +130,35 @@ describeDb("Session state isolation", () => {
     expect(bobPut.body.error).toBe("Thread does not belong to this user");
   });
 
+  it("PUT: should reject first write for another user's thread (isolation)", async () => {
+    const alice = request.agent(app);
+    const bob = request.agent(app);
+
+    // Register Alice
+    const aliceReg = await alice
+      .post("/api/auth/register")
+      .send({ email: "alice@test.com", password: "Password123!" });
+    expect(aliceReg.status).toBe(201);
+    const aliceId: string = aliceReg.body.user.id;
+
+    // Register Bob
+    const bobReg = await bob
+      .post("/api/auth/register")
+      .send({ email: "bob@test.com", password: "Password123!" });
+    expect(bobReg.status).toBe(201);
+
+    // Create a thread owned by Alice (no session_state yet)
+    const threadId = crypto.randomUUID();
+    await db.insert(chatThreads).values({ id: threadId, userId: aliceId });
+
+    // Bob tries to save state for Alice's thread — should be rejected
+    const bobPut = await bob
+      .put(`/api/chat/threads/${threadId}/state`)
+      .send({ domainState: { mode: "chord" }, messages: [{ role: "ai", content: "hacked" }] });
+    expect(bobPut.status).toBe(403);
+    expect(bobPut.body.error).toBe("Thread does not belong to this user");
+  });
+
   it("DELETE: should allow deleting own state", async () => {
     const agent = request.agent(app);
 
