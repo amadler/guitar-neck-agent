@@ -3,9 +3,39 @@ import { requireAuth } from "../auth/middleware.js";
 import { db } from "../db/client.js";
 import { sessionState } from "../db/schema/session_state.js";
 import { chatThreads } from "../db/schema/chat_threads.js";
-import { eq, and, desc } from "drizzle-orm";
+import { eq, and, desc, isNull } from "drizzle-orm";
 
 export const sessionRouter = Router();
+
+// GET /api/chat/threads/free-chat — znajdź ostatni Free Chat thread (lessonId IS NULL)
+// Must be defined BEFORE the /:id route to avoid "free-chat" being parsed as :id
+sessionRouter.get("/threads/free-chat", requireAuth, async (req, res) => {
+  const userId = req.session.userId!;
+
+  try {
+    const [thread] = await db
+      .select({ id: chatThreads.id })
+      .from(chatThreads)
+      .where(and(
+        eq(chatThreads.userId, userId),
+        isNull(chatThreads.lessonId),
+      ))
+      .orderBy(desc(chatThreads.createdAt))
+      .limit(1);
+
+    if (!thread) {
+      res.status(404).json({ error: "No Free Chat thread found" });
+      return;
+    }
+
+    res.json({ threadId: thread.id });
+  } catch (err) {
+    res.status(503).json({
+      error: "Database unavailable",
+      message: err instanceof Error ? err.message : "Unknown error",
+    });
+  }
+});
 
 // GET /api/chat/threads/by-lesson/:lessonId — znajdź ostatni wątek dla lekcji
 sessionRouter.get("/threads/by-lesson/:lessonId", requireAuth, async (req, res) => {
