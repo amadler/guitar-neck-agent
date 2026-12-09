@@ -165,3 +165,19 @@
 - **Problem:** Brak wpisu w CHANGELOG i brak zmiennych SMTP w konfiguracji.
 - **Rozwiązanie:** Aktualizacja [`CHANGELOG.md`](CHANGELOG.md) + dodanie `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `APP_URL` do `.env`.
 - **Blocked by:** P05
+
+---
+
+## Session State — Izolacja zapisów między kontami
+
+### [x] P1 — PUT i DELETE weryfikują właściciela wątku
+- **Problem:** PUT używał `onConflictDoUpdate` wyłącznie po `threadId` — bez sprawdzenia `userId`. DELETE pomijał `userId` w warunku usuwania. Umożliwiało to nadpisanie lub usunięcie stanu innego użytkownika.
+- **Rozwiązanie:** W [`src/routes/session.ts`](src/routes/session.ts):
+  - **PUT**: Przed upsertem sprawdzane jest, czy istniejący rekord należy do bieżącego użytkownika. Jeśli nie — `403`. Przy pierwszym zapisie (brak rekordu) `userId` jest ustawiany z sesji.
+  - **DELETE**: Dodano weryfikację właściciela przed usunięciem. Rekord cudzego użytkownika zwraca `403`. Brak rekordu zwraca `404`.
+- **Testy:** [`src/routes/session.spec.ts`](src/routes/session.spec.ts) — 6 testów izolacji dwóch kont (Alice/Bob):
+  - PUT: zapis własny (pierwszy i aktualizacja)
+  - PUT: odrzucenie zapisu dla cudzego threadId (`403`)
+  - DELETE: usunięcie własne + weryfikacja braku
+  - DELETE: odrzucenie usunięcia cudzego stanu (`403`) + weryfikacja nienaruszalności
+  - DELETE: `404` dla nieistniejącego stanu

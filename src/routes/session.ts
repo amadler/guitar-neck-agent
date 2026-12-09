@@ -116,6 +116,18 @@ sessionRouter.put("/threads/:id/state", requireAuth, async (req, res) => {
   }
 
   try {
+    // Verify ownership if a row already exists
+    const [existing] = await db
+      .select({ userId: sessionState.userId })
+      .from(sessionState)
+      .where(eq(sessionState.threadId, threadId))
+      .limit(1);
+
+    if (existing && existing.userId !== userId) {
+      res.status(403).json({ error: "Thread does not belong to this user" });
+      return;
+    }
+
     await db
       .insert(sessionState)
       .values({
@@ -155,6 +167,22 @@ sessionRouter.delete("/threads/:id/state", requireAuth, async (req, res) => {
   const threadId = req.params.id;
 
   try {
+    const [existing] = await db
+      .select({ userId: sessionState.userId })
+      .from(sessionState)
+      .where(eq(sessionState.threadId, threadId))
+      .limit(1);
+
+    if (!existing) {
+      res.status(404).json({ error: "No saved state for this thread" });
+      return;
+    }
+
+    if (existing.userId !== userId) {
+      res.status(403).json({ error: "Thread does not belong to this user" });
+      return;
+    }
+
     await db
       .delete(sessionState)
       .where(eq(sessionState.threadId, threadId));

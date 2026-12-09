@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-12-09 — Izolacja zapisów stanu między kontami (fix bezpieczeństwa)
+
+### Problem
+- **PUT `/api/chat/threads/:id/state`** nie weryfikował właściciela przed aktualizacją przy konflikcie — wystarczyło znać `threadId` innego użytkownika, by nadpisać jego stan.
+- **DELETE `/api/chat/threads/:id/state`** pomijał `userId` w warunku usuwania — każdy mógł usunąć stan dowolnego wątku.
+
+### Zmiany w [`src/routes/session.ts`](src/routes/session.ts)
+- **PUT**: Przed upsertem sprawdzane jest, czy istniejący rekord należy do bieżącego użytkownika. Jeśli nie — `403`. Przy pierwszym zapisie (brak rekordu) `userId` jest ustawiany z sesji.
+- **DELETE**: Dodano weryfikację właściciela przed usunięciem. Rekord cudzego użytkownika zwraca `403`. Brak rekordu zwraca `404`.
+
+### Testy
+- **Nowy plik:** [`src/routes/session.spec.ts`](src/routes/session.spec.ts) — 6 testów izolacji dwóch kont:
+  - PUT: zapis własny (pierwszy i aktualizacja)
+  - PUT: odrzucenie zapisu dla cudzego threadId (`403`)
+  - DELETE: usunięcie własne + weryfikacja braku
+  - DELETE: odrzucenie usunięcia cudzego stanu (`403`) + weryfikacja nienaruszalności
+  - DELETE: `404` dla nieistniejącego stanu
+
+---
+
 ## 2026-10-13 — Emails wysyłane we wszystkich środowiskach (w tym dev)
 
 ### Zmiana
