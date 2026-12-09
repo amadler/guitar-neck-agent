@@ -183,6 +183,7 @@ export function createDomainTools(ctx: ToolContext) {
           mode: result.mode,
           rootNote: result.rootNote,
           patternName: result.patternName,
+          compareTarget: result.compareTarget,
         };
       },
       {

@@ -114,6 +114,35 @@ describe("createDomainTools", () => {
       });
     });
 
+    it("get_current_view zwraca compareTarget gdy mode=scale-chord", async () => {
+      const ctx = createMockContext({
+        mode: "scale-chord",
+        rootNote: "C",
+        patternName: "major",
+        compareTarget: {
+          rootNote: "E",
+          patternName: "major",
+          patternType: "chord",
+        },
+      });
+      const tools = createDomainTools(ctx);
+      const getViewTool = tools[3];
+
+      const result = await getViewTool.invoke({});
+
+      expect(result).toMatchObject({
+        action: "get-current-view",
+        mode: "scale-chord",
+        rootNote: "C",
+        patternName: "major",
+        compareTarget: {
+          rootNote: "E",
+          patternName: "major",
+          patternType: "chord",
+        },
+      });
+    });
+
     it("get_current_view działa po command — brak blokady", async () => {
       const ctx = createMockContext();
       const tools = createDomainTools(ctx);
