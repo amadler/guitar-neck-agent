@@ -5,14 +5,14 @@
 ### AG-UI (Agent-User Interface)
 Open, lightweight protocol standardising the event stream between AI agents and user interfaces. Defines fixed event types (`run_started`, `text_content`, `tool_call_start`, `tool_call_end`, `run_finished`, `error`, `interrupt`) transported over SSE. Framework-agnostic — any agent backend can emit AG-UI events.
 
-### AH-UI (Angular Headless UI)
-Angular library (`@angular-architects/ah-ui`) that consumes the AG-UI protocol. Provides `provideCopilotKit()`, `injectAgentStore()` (Signals-based state), `runAgent()`, and a ready-made `<ah-chat />` component. Created by Manfred Styer / Angular Architects.
+### AH-UI / @copilotkit/angular
+Angular package (`@copilotkit/angular@0.7.0`) that consumes the AG-UI protocol together with `@ag-ui/client@1.0.5`. Provides `injectAgentStore()`, `injectInterrupt()`, `HttpAgent`, and `EventEncoder`. Created by CopilotKit team in collaboration with Angular Architects. Initial research suggested `@angular-architects/ah-ui` but npm returns E404 — the verified stack is CopilotKit Angular + AG-UI Client.
 
 ### AG-UI Adapter
-Backend module (`src/agui-adapter.ts`) that converts LangGraph stream events into AG-UI protocol events. Sits in Express, translates `token` → `text_content`, tool calls → `tool_call_start`/`tool_call_end`, `interrupt` → `interrupt`, `done` → `run_finished`.
+Backend module (`src/ag-ui-adapter.ts`) that converts LangGraph stream events into AG-UI protocol events. Sits in Express, translates LangGraph deltas into `RUN_STARTED`, `TEXT_MESSAGE_START/CONTENT/END`, `CUSTOM` (for domain commands), `RUN_FINISHED`, `RUN_ERROR`. Uses `EventEncoder` from `@ag-ui/client`. Domain commands are sent as `CUSTOM` events with name `guitar-neck.domain-command.v1`, not as tool call events.
 
 ### SSE (Server-Sent Events)
-Transport protocol for AG-UI. One-directional server→client stream over HTTP. Standardised (`text/event-stream`), supported by all browsers, easy to proxy.
+Transport protocol for AG-UI. One-directional server→client stream over HTTP. Standardised (`text/event-stream`), supported by all browsers, easy to proxy. Uses `EventEncoder` from `@ag-ui/client` for encoding events.
 
 ### NDJSON (Newline-Delimited JSON)
 Legacy custom streaming protocol. Each line is a JSON object. Being replaced by AG-UI/SSE.
@@ -24,4 +24,4 @@ Serializable command object emitted by agent tools to control the fretboard UI. 
 Snapshot of the current fretboard state, sent with each chat request. Contains: `mode`, `aiModeEnabled`, `displayMode`, `rootNote`, `patternName`, `fretRange`, `enabledStrings`, `markerDisplayMode`, `exerciseMode`.
 
 ### Command Sequencer
-Legacy mechanism (`Promise` queue) that ensured deterministic ordering of domain commands when the LLM called multiple tools in parallel. No longer needed — AG-UI has built-in tool call lifecycle.
+Legacy mechanism (`Promise` queue) that ensured deterministic ordering of domain commands when the LLM called multiple tools in parallel. Replaced by LangGraph's native stream ordering and `getWriter(config)` for custom events within the graph stream.

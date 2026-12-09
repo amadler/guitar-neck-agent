@@ -1,7 +1,9 @@
-# Plan: Migracja z NDJSON na AG-UI + AH-UI
+# Plan: Migracja z NDJSON na AG-UI
 
 > **Status:** Groomed: 2026-12-09
-> **Cel:** Zastąpić custom protokół NDJSON standardem AG-UI, uprościć codebase backendu i polepszyć UX frontendu przez AH-UI.
+> **Cel:** Zastąpić custom protokół NDJSON standardem AG-UI, uprościć codebase backendu i polepszyć UX frontendu.
+> **Stack:** `@copilotkit/angular@0.7.0` + `@ag-ui/client@1.0.5` + `@angular/cdk@22.1.5`
+> **Review:** [`plans/agui-migration-plan-review.md`](plans/agui-migration-plan-review.md) — dokument źródłowy dla poniższych korekt.
 
 ---
 
@@ -9,192 +11,277 @@
 
 ```
 Frontend (Angular)                  Backend (Express :3001)
-┌─────────────────────┐            ┌──────────────────────────┐
-│  AH-UI              │            │  /api/chat → AG-UI/SSE   │
-│  @angular-architects│  SSE       │  ├── agui-adapter.ts     │
-│  /ah-ui             │◄───────────│  ├── agent.ts (create)   │
-│                     │  AG-UI     │  └── tools/domain-tools  │
-│  <ah-chat />        │  events    │                          │
-│  lub headless mode  │            │  /api/auth/*             │
-│  (injectAgentStore) │            │  /api/credentials/*      │
-└─────────────────────┘            │  /api/progress/*         │
-                                   │  /api/chat/session       │
-                                   │  /api/users/*            │
-                                   │  /email/*                │
-                                   └──────────────────────────┘
+┌─────────────────────┐            ┌──────────────────────────────────┐
+│  @copilotkit/angular│            │  POST /api/chat (NDJSON) — stary │
+│  @ag-ui/client      │  SSE       │  POST /api/chat/ag-ui (AG-UI)   │
+│  HttpAgent          │◄───────────│  ├── ag-ui-adapter.ts            │
+│                     │  AG-UI     │  │   └── EventEncoder            │
+│  injectAgentStore() │  events    │  ├── agent.ts (createDeepAgent)  │
+│  lub ChatApiService │            │  └── tools/domain-tools.ts       │
+│  + stream-helper.ts │            │                                  │
+└─────────────────────┘            │  /api/auth/*                     │
+                                   │  /api/credentials/*              │
+                                   │  /api/progress/*                 │
+                                   │  /api/chat/session               │
+                                   │  /api/users/*                    │
+                                   └──────────────────────────────────┘
 ```
 
-**Kluczowe:** Jeden proces Express. Żadnego LangGraph API Server. Żadnego splitowania.
+**Kluczowe:**
+- Jeden proces Express. Żadnego LangGraph API Server.
+- Oba endpointy (`/api/chat` i `/api/chat/ag-ui`) współistnieją podczas migracji.
+- Istniejące thread handling, session state, lesson mode — bez zmian.
+- SDK przejmuje tylko transport i obsługę zdarzeń protokołu.
 
 ---
 
-## Todo list
+## Zaktualizowany todo — 4 PR-y
 
-### Faza 1: Backend — AG-UI adapter
+### PR 1: Backend — kontrakt AG-UI i testy
 
-#### [ ] 1.1 Utwórz `src/agui-adapter.ts`
-
-Nowy moduł z funkcjami emitującymi AG-UI eventy przez SSE:
-
-- `setupAgUiResponse(res)` — ustawia SSE headers (`text/event-stream`, `Cache-Control`, `X-Accel-Buffering`)
-- `emitRunStarted(res, runId, threadId)` — AG-UI `run_started`
-- `emitTextContent(res, content, runId)` — AG-UI `text_content` (true streaming, token po tokenie)
-- `emitToolCallStart(res, callId, toolName, args, runId)` — AG-UI `tool_call_start`
-- `emitToolCallEnd(res, callId, toolName, result, runId, status)` — AG-UI `tool_call_end`
-- `emitInterrupt(res, interruptId, prompt, runId)` — AG-UI `interrupt`
-- `emitError(res, message, runId)` — AG-UI `error`
-- `emitRunFinished(res, runId, status)` — AG-UI `run_finished`
-
-Format eventu:
-```json
-{
-  "event": "tool_call_start",
-  "data": {
-    "callId": "call_001",
-    "toolName": "show_pattern",
-    "arguments": { "patternName": "major", "rootNote": "C" },
-    "runId": "run_abc"
-  },
-  "id": "evt_3",
-  "timestamp": "2026-12-09T12:00:02Z"
-}
-```
-
-#### [ ] 1.2 Przepisz `src/routes/chat.ts`
-
-**Usuń:**
-- `emit()` — custom NDJSON writer
-- `commandQueue` / command sequencer (promise queue)
-- `ChatResponseEvent` — cały typ
-- Batchowanie tekstu (`finalText`)
-- `Content-Type: application/x-ndjson`
-
-**Zmień:**
-- Użyj `setupAgUiResponse(res)` zamiast ręcznych headers
-- Emituj AG-UI eventy przez adapter zamiast NDJSON
-- **True streaming token-by-token** — każdy fragment `message.text` → osobny `text_content` event
-- Tool call lifecycle: `tool_call_start` → (tool wykonuje się) → `tool_call_end`
-- `executeCommand` w `AgentRunContext` może zostać jako no-op lub do logowania (domain commandy są teraz w `tool_call_start` args)
-
-**Zachowaj:**
-- Auth + thread validation + API key resolution — bez zmian
-- `createAgent()` — bez zmian
-- `type === "resume"` — nadal działa (Command z resume)
-- `lessonMode` / `lessonId` / `interactionDensity` — bez zmian
-
-**Przepływ:**
-```
-POST /api/chat
-  → validate auth + thread
-  → setupAgUiResponse(res)
-  → emitRunStarted
-  → agent.streamEvents(input)
-    → for each token: emitTextContent (true streaming!)
-    → for each tool call:
-        emitToolCallStart → tool executes → emitToolCallEnd
-  → if interrupted: emitInterrupt
-  → emitRunFinished
-  → res.end()
-```
-
-#### [ ] 1.3 Uprość `src/types/contract.ts`
-
-**Usuń:**
-- `ChatRequestBody` — zastąpiony przez prostszy typ (tylko `text`, `threadId`, `domainState`, `lessonMode`, `lessonId`)
-- `ChatResponseEvent` — cały typ (zastąpiony przez AG-UI eventy)
-- `contentType` — AG-UI nie potrzebuje, AH-UI samo wykrywa
-
-**Zachowaj:**
-- `DomainCommand` — wszystkie command types (show-pattern, start-exercise, etc.)
-- `DomainState` — snapshot stanu gryfu
-- Wszystkie interfejsy commandów (`ShowPatternCommand`, `StartExerciseCommand`, etc.)
-
-#### [ ] 1.4 Zaktualizuj `src/routes/chat.spec.ts`
-
-- Testy NDJSON → testy SSE + AG-UI eventów
-- Sprawdzić czy `tool_call_start` zawiera poprawne argumenty
-- Sprawdzić true streaming (wiele `text_content` eventów)
-- Sprawdzić `run_started` / `run_finished` sequence
-- Sprawdzić `interrupt` → `run_finished` z statusem "interrupted"
-- Zachować testy thread ownership, API key, error handling
-
-### Faza 2: Frontend — AH-UI (w repo `guitar-neck-ui`)
-
-#### [ ] 2.1 Instalacja `@angular-architects/ah-ui`
+#### [ ] 1.1 Instalacja zależności
 
 ```bash
-npm install @angular-architects/ah-ui
+npm install @ag-ui/client@^1.0.5
+# EventEncoder, schematy AG-UI
 ```
 
-#### [ ] 2.2 Konfiguracja `provideCopilotKit`
+#### [ ] 1.2 Utwórz `src/ag-ui-adapter.ts`
 
-W `app.config.ts`:
+Nowy moduł zawierający:
+
+- **EventEncoder** z `@ag-ui/client` — koduje AG-UI eventy do SSE
+- **AgUiResponse** — helper do ustawiania SSE headers:
+  - `Content-Type: text/event-stream`
+  - `Cache-Control: no-cache, no-transform`
+  - `X-Accel-Buffering: no`
+- **Schemat walidacji wejścia** — `RunAgentInputSchema`:
+  ```typescript
+  interface RunAgentInput {
+    threadId?: string;
+    runId: string;           // generowane przy każdej turze
+    messages?: { id: string; role: "user"; content: string }[];
+    context?: any[];
+    state?: Record<string, unknown>;
+    forwardedProps: {
+      guitarNeck: {
+        mode: "free" | "lesson";
+        lessonId?: string;
+        intent: "message" | "lesson-start" | "exercise-submitted" | "resume";
+        messageId?: string;      // jednoznacznie wybiera wiadomość usera
+        domainState: DomainState;
+      };
+    };
+  }
+  ```
+- **Blokada wątku** — mapa `Map<string, AbortController>` w pamięci, 409 dla równoległych runów
+- **Funkcje emitujące AG-UI eventy:**
+  - `emitRunStarted(res, threadId, runId)` — `RUN_STARTED`
+  - `emitTextMessageStart(res, messageId)` — `TEXT_MESSAGE_START`
+  - `emitTextContent(res, delta)` — `TEXT_MESSAGE_CONTENT` (delta, token po tokenie)
+  - `emitTextMessageEnd(res)` — `TEXT_MESSAGE_END`
+  - `emitCustom(res, name, value)` — `CUSTOM` dla domain commandów
+  - `emitToolCallArgs(res, callId, toolName, args)` — `TOOL_CALL_ARGS`
+  - `emitToolCallEnd(res, callId)` — `TOOL_CALL_END`
+  - `emitToolCallResult(res, callId, result)` — `TOOL_CALL_RESULT`
+  - `emitRunFinished(res, outcome)` — `RUN_FINISHED` z `{ type: "success" }` lub `{ type: "interrupt", interrupts: [...] }`
+  - `emitRunError(res, code, message)` — `RUN_ERROR`
+
+Format AG-UI eventu (przez EventEncoder):
+```
+data: {"type":"TEXT_MESSAGE_CONTENT","delta":"C-dur","messageId":"msg_1","runId":"run_abc","threadId":"thread_xyz"}
+```
+
+#### [ ] 1.3 Utwórz `POST /api/chat/ag-ui` w `src/routes/chat.ts`
+
+Nowy endpoint obok istniejącego NDJSON:
+
 ```typescript
-import { provideCopilotKit } from '@angular-architects/ah-ui';
-
-export const appConfig = {
-  providers: [
-    provideCopilotKit({
-      apiUrl: '/api/chat',
-      headers: { /* auth token */ },
-      sse: { reconnectDelay: 1000, maxRetries: 5 },
-    }),
-  ],
-};
+chatRouter.post("/ag-ui", requireAuth, async (req, res) => {
+  // 1. Walidacja RunAgentInput przez RunAgentInputSchema
+  // 2. Sprawdź sesję, własność wątku, tryb (free/lesson)
+  // 3. Sprawdź credential API key
+  // 4. Zablokuj wątek (409 jeśli już aktywny run)
+  // 5. Ustaw SSE headers przez AgUiResponse
+  // 6. Utwórz AbortController → przekaż do LangGraph config
+  // 7. emitRunStarted
+  // 8. agent.streamEvents(input, { signal, ... })
+  //    → for each token: emitTextContent (true streaming!)
+  //    → for each tool call: emitToolCallArgs → emitCustom dla domain command
+  // 9. Jeśli interrupt: emitRunFinished({ type: "interrupt", interrupts })
+  // 10. Jeśli success: emitRunFinished({ type: "success" })
+  // 11. catch: emitRunError
+  // 12. finally: zwolnij blokadę, res.end()
+  // 13. Obsłuż backpressure (res.write() drain)
+  // 14. Obsłuż abort (zamknięcie połączenia → AbortController.abort())
+});
 ```
 
-#### [ ] 2.3 Zastąpienie custom NDJSON parsera
+**Domain command w CUSTOM evencie:**
+```typescript
+// W handlerze toola (domain-tools.ts):
+const writer = getWriter(config);  // config = drugi argument handlera
+await writer.write({
+  method: "custom",
+  payload: {
+    name: "guitar-neck.domain-command.v1",
+    value: {
+      commandId: `${runId}.${sequence}`,
+      command: { type: "show-pattern", patternType: "scale", ... }
+    }
+  }
+});
+```
 
-**Usuń:**
-- `AgentApiService.chat()` z NDJSON parsing
-- Custom `ChatResponseEvent` type handling
-- Manual thread ID management
-- Custom interrupt event handling
+**Obserwowane delty z LangGraph stream:**
+- `params.data.event === "content-block-delta"` → `params.data.delta.type === "text-delta"` → TEXT_MESSAGE_CONTENT
+- `params.data.event === "custom"` → `params.data.payload` → CUSTOM event
 
-**Dodaj:**
-- `injectAgentStore()` dla headless mode (jeśli potrzebujesz custom UI)
-- Lub `<ah-chat />` dla gotowego czatu
+#### [ ] 1.4 Testy kontraktu
 
-#### [ ] 2.4 Domain command renderery
+- **Supertest:** statusy HTTP (200, 400, 401, 403, 409, 503)
+- **HttpAgent przeciw faktycznemu serwerowi:** SSE, przeplot tekst → CUSTOM → tekst
+- **Kontrolowany model:** kolejność, pauza, wznowienie
+- **Weryfikacja:** odmowa przy obcym właścicielu, złym trybie, błędnym body, obcym ID pauzy, równoległym runie
+- **Współistnienie:** stare requesty NDJSON nadal działają
 
-Domain commandy (`show-pattern`, `start-exercise`, etc.) przychodzą teraz jako AG-UI `tool_call_start` events. AH-UI udostępnia je przez `store.toolCalls()`.
+### PR 2: Free Chat za flagą
 
-Dla każdego toola stwórz Angular komponent renderujący:
-- `show_pattern` → pokaż skalę/akord na gryfie
-- `show_interval` → pokaż interwał
-- `start_exercise` → rozpocznij ćwiczenie
-- `select_note` / `deselect_note` → zaznacz/odznacz nutę
+#### [ ] 2.1 Frontend — instalacja zależności
 
-#### [ ] 2.5 Interrupt handling
+```bash
+npm install @copilotkit/angular@^0.7.0 @ag-ui/client@^1.0.5
+# Wymagane: Angular 22.1.5, CDK 22.1.5
+```
 
-Zastąp custom `{ type: "interrupt" }` → AG-UI `interrupt` event.
-AH-UI udostępnia `store.interrupts()` jako Signal.
+#### [ ] 2.2 Modyfikacja `ChatApiService` i `stream-helper.ts`
 
-### Faza 3: Cleanup
+- Dodaj wspólną ścieżkę wyboru transportu (NDJSON vs AG-UI) za flagą
+- SDK przyjmuje własne `fetch` — przekaż `credentials: "include"`
+- `HttpAgent` z `@ag-ui/client` jako klient SSE
 
-#### [ ] 3.1 Usuń martwy kod backendu
+#### [ ] 2.3 AG-UI eventy → istniejący model widoku
 
-- `src/types/contract.ts` — usuń `ChatResponseEvent`, `ChatRequestBody`
-- `src/routes/chat.ts` — usuń `commandQueue`, `executeCommand`, NDJSON headers
+- `TEXT_MESSAGE_START/CONTENT/END` → aktualizuj istniejący model wiadomości
+- `CUSTOM` (domain-command) → wykonaj przez `DomainService`, dopnij chip przez istniejący mechanizm
+- `RUN_FINISHED` → zmień stan UI
+- `RUN_ERROR` → obsłuż błąd
+- Deduplikuj commandy po `commandId` w ramach aktywnego runu
+
+#### [ ] 2.4 Obsługa anulowania
+
+- `abortRun()` → `AbortController.abort()`
+- Rozłączenie bez terminalnego eventu → klasyfikuj jako rozłączenie
+- `onRunFinalized` → punkt sprzątania subskrypcji i flag (nie potwierdzenie sukcesu)
+
+#### [ ] 2.5 Kryteria odbioru
+
+- Przy deterministycznym przebiegu UI wyświetla pierwszy tekst przed końcem runu
+- Widoczna zmiana gryfu przypada między właściwe fragmenty tekstu
+- Dwa wywołania o tym samym command ID dają jeden efekt
+- Odświeżenie/ponowne otwarcie odtwarza stan i historię bez ponownego wykonania akcji
+
+### PR 3: Lesson Mode za flagą
+
+#### [ ] 3.1 Obsługa pauzy i resume
+
+- `RUN_FINISHED.outcome.type === "interrupt"` → przejdź w stan pauzy
+- `interrupts[].id` → ID pauzy do resume
+- `resume: [{ interruptId, status: "resolved", payload }]` → następny request
+- Weryfikacja ID pauzy na checkpoincie przed `new Command({ resume: payload })`
+- Odrzuć stare, obce i powtórzone wznowienia
+
+#### [ ] 3.2 Start lekcji
+
+- `intent: "lesson-start"` → nie pokazuje promptu
+- Zachowaj kolejność: wyjaśnienie → demonstracja → pauza
+
+#### [ ] 3.3 Zgłoszenie ćwiczenia
+
+- `intent: "exercise-submitted"` → zapisz wynik, nie dubluj historii
+- Frontend wybiera między wysłaniem komunikatu a wznowieniem pauzy
+
+#### [ ] 3.4 Powrót po odświeżeniu
+
+- Zachowaj starsze API snapshotów
+- Przy wczytywaniu lekcji pobierz metadane pauzy z checkpointu
+- Checkpoint rozstrzyga rozbieżność z klientem po rozłączeniu w trakcie runu
+- Resume nie może degradować się po cichu do zwykłej wiadomości
+
+#### [ ] 3.5 Kryteria odbioru
+
+- Start lekcji nie pokazuje promptu
+- Runda zachowuje kolejność: wyjaśnienie → demonstracja → pauza
+- Powrót do wcześniej zapisanej lekcji (również NDJSON) pozwala odpowiedzieć raz i kontynuować
+- Zgłoszenie ćwiczenia zapisuje wynik i nie dubluje historii
+- Free Chat i dwie różne lekcje nie mieszają stanu
+
+### PR 4: Wdrożenie i cleanup
+
+#### [ ] 4.1 Testy produkcyjne za Caddy
+
+- Smoke test: wczesny przyrost tekstu, przerwanie nawigacją, 401 bez sesji
+- Pauza i wznowienie po odświeżeniu
+- Sprawdź rzeczywisty tor z proxy i propagację rozłączenia
+- Caddy: flush_interval (sprawdź przed dopisaniem -1)
+
+#### [ ] 4.2 Włączenie flag dla obu trybów
+
+- Free Chat → AG-UI
+- Lesson Mode → AG-UI
+
+#### [ ] 4.3 Osobna decyzja o usunięciu NDJSON
+
+- Po okresie zgodności: usuń stare typy, parser, endpoint
+- Możliwość powrotu bez migracji danych
+
+#### [ ] 4.4 Cleanup kodu
+
+- Usuń `src/types/contract.ts` — `ChatResponseEvent`, `ChatRequestBody`
+- Usuń `commandQueue`, `emit()` z `src/routes/chat.ts`
+- Usuń NDJSON headers
 - Sprawdź czy inne pliki importują usunięte typy
-
-#### [ ] 3.2 Testy integracyjne
-
-- Backend: `npm test` — wszystkie testy przechodzą
-- Frontend: ręczne testy czatu z AG-UI
-- Scenariusze: nowa rozmowa, resume, lesson mode, exercise, interrupt
 
 ---
 
-## Co się zmienia — podsumowanie
+## Co się zmienia — skorygowane
 
-| Obszar | Przed | Po |
-|--------|-------|----|
-| **Protokół** | NDJSON (`application/x-ndjson`) | SSE (`text/event-stream`) |
-| **Eventy** | Custom `ChatResponseEvent` | AG-UI standard (`run_started`, `text_content`, `tool_call_start`, etc.) |
-| **Streaming** | Batch (cały tekst na końcu) | True streaming (token po tokenie) |
-| **Tool call lifecycle** | Ręczny command sequencer | Wbudowany: `tool_call_start` → `tool_call_end` |
-| **Frontend SDK** | Custom NDJSON parser | `@angular-architects/ah-ui` |
-| **Backend** | Express (jeden proces) | Express (jeden proces) — BEZ ZMIAN |
-| **Infrastruktura** | Docker Compose (backend + postgres + caddy) | Docker Compose — BEZ ZMIAN |
-| **Auth / Users / Credentials / Progress / Email** | Express routes | Express routes — BEZ ZMIAN |
+| Obszar | Mój plan (błędny) | Review (poprawny) |
+|--------|-------------------|-------------------|
+| **Frontend** | `@angular-architects/ah-ui` | `@copilotkit/angular@0.7.0` + `@ag-ui/client@1.0.5` |
+| **Endpoint** | Nadpisanie `POST /api/chat` | Nowy `POST /api/chat/ag-ui`, współistnienie |
+| **SSE format** | Custom `{ event, data, id, timestamp }` | `BaseEvent` przez `EventEncoder` |
+| **Domain commands** | W `tool_call_start` | `CUSTOM` event przez `getWriter(config)` |
+| **Interrupt** | Własny event + `status: "interrupted"` | `RUN_FINISHED.outcome.type === "interrupt"`, `resume[]` |
+| **Thread/session** | Wyrzucić ręczną obsługę | Utrzymać, SDK tylko transport |
+| **Event names** | `run_started`, `text_content` | `RUN_STARTED`, `TEXT_MESSAGE_START/CONTENT/END`, `CUSTOM` |
+| **Blokada wątku** | Brak | 409 dla równoległych, blokada w pamięci |
+| **Anulowanie** | Brak | `AbortController` + `abortRun()` |
+| **Struktura** | 3 fazy | 4 PR-y z kryteriami odbioru |
+
+## Co zostaje bez zmian
+
+- `src/agent.ts` — `createDeepAgent` bez zmian
+- `src/tools/domain-tools.ts` — wszystkie tool (z dodatkiem `getWriter(config)`)
+- `DomainCommand`, `DomainState` — typy zostają
+- Auth, users, credentials, progress, email — bez zmian
+- Docker Compose — bez zmian
+- Session state (`src/routes/session.ts`) — bez zmian
+- Chat threads (`chat_threads` table) — bez zmian
+
+## Backlog
+
+- Istniejący **"Interleaved streaming"** → kryterium odbioru PR-ów 1-3
+- **"Chat message history + SDK migration"** → rozdzielić na historię/listę wątków (oddzielne zadanie) i zmianę transportu (ten plan)
+- Migracja transportu korzysta z istniejącego `session_state`. Rozbudowa modelu historii to osobne zadanie.
+
+## QA — minimalny zestaw
+
+- Testy parsera i walidacji kontraktu
+- Supertest dla statusów HTTP
+- Klient HttpAgent przeciw faktycznemu serwerowi dla SSE
+- Kontrolowany model dla kolejności i przerywania
+- Test w przeglądarce dla obu czatów
+- Ręczny smoke test przez proxy
+- Scenariusze: tekst częściowy, błąd po SSE, urwane połączenie, błędna komenda, restart lekcji w trakcie runu, 2 szybkie odpowiedzi, przelot między czatem a lekcją
+- Weryfikacja: pierwszy przyrost przed ostatnim zdarzeniem, rzeczywista kolejność zmian (nie tylko obecność tekstu po całej odpowiedzi)

@@ -32,28 +32,57 @@
 - **Risk:** Requires express v5 — blocked until express migration is done.
 - **Blocked by:** express v5 migration
 
-## Chat Interface
+## Chat Interface — AG-UI Migration
 
-### [ ] Chat message history + SDK migration
-- **Problem:** Brak historii wiadomości (persystencja po wylogowaniu), brak listy wątków, brak streamowania token po tokenie.
-- **Plan:** [`docs/deepagents-frontend-research.md`](docs/deepagents-frontend-research.md) — research porównujący NDJSON z DeepAgents SDK.
-- **Werdykt:** SDK — tak, ale nie teraz. NDJSON działa i jest prostszy na obecnym etapie (live preview, jeden agent).
-- **Konieczne zmiany (gdy przyjdzie czas):**
+**Decyzja:** AG-UI + `@copilotkit/angular@0.7.0` + `@ag-ui/client@1.0.5`. Express + AG-UI adapter, zero nowych serwisów.
+**Plan:** [`plans/agui-migration-plan.md`](plans/agui-migration-plan.md)
+**Review:** [`plans/agui-migration-plan-review.md`](plans/agui-migration-plan-review.md)
+**ADR:** [`docs/adr/0001-adopt-agui-protocol.md`](docs/adr/0001-adopt-agui-protocol.md)
+
+### [ ] PR 1: Backend — kontrakt AG-UI i testy
+- Nowy endpoint `POST /api/chat/ag-ui` obok istniejącego NDJSON
+- `EventEncoder` z `@ag-ui/client` do SSE
+- `getWriter(config)` w toolach do `CUSTOM` eventów (domain commandy)
+- Blokada wątku (409 dla równoległych runów)
+- `AbortController` dla anulowania
+- Testy: Supertest, HttpAgent, kontrolowany model, kolejność, pauza, współistnienie z NDJSON
+- **Zależności:** [`src/routes/chat.ts`](src/routes/chat.ts), [`src/tools/domain-tools.ts`](src/tools/domain-tools.ts)
+- **Kryterium:** Prawdziwy HttpAgent przechodzi testy kontraktu strumienia
+
+### [ ] PR 2: Free Chat za flagą
+- Instalacja `@copilotkit/angular@0.7.0` + `@ag-ui/client@1.0.5` (frontend)
+- Modyfikacja `ChatApiService` i `stream-helper.ts` — wybór transportu za flagą
+- AG-UI eventy → istniejący model widoku
+- Obsługa anulowania (`abortRun()`)
+- **Zależności:** PR 1
+- **Kryterium:** UI wyświetla pierwszy tekst przed końcem runu, zmiana gryfu między fragmentami
+
+### [ ] PR 3: Lesson Mode za flagą
+- Pauza: `RUN_FINISHED.outcome.type === "interrupt"` + `resume[]`
+- Start lekcji (`intent: "lesson-start"`)
+- Zgłoszenie ćwiczenia (`intent: "exercise-submitted"`)
+- Powrót po odświeżeniu (checkpoint)
+- **Zależności:** PR 2
+- **Kryterium:** Start lekcji nie pokazuje promptu, powrót do NDJSON lekcji działa
+
+### [ ] PR 4: Wdrożenie i cleanup
+- Testy za Caddy (flush, proxy, rozłączenie)
+- Włączenie flag dla obu trybów
+- Decyzja o usunięciu NDJSON
+- Usunięcie martwego kodu: `ChatResponseEvent`, `commandQueue`, NDJSON headers
+- **Zależności:** PR 3
+- **Kryterium:** Produkcyjny smoke test, możliwość powrotu bez migracji danych
+
+### [ ] Chat message history (oddzielone od migracji)
+- **Problem:** Brak historii wiadomości (persystencja po wylogowaniu), brak listy wątków.
+- **Uwaga:** Rozdzielone od migracji transportu. AG-UI korzysta z istniejącego `session_state`. Rozbudowa modelu historii to osobne zadanie.
+- **Do zrobienia:**
   - Nowa tabela `chat_messages` + migracja Drizzle
   - Endpointy: `GET /api/chat/threads`, `GET /api/chat/threads/:id/messages`, `DELETE /api/chat/threads/:id`
-  - Zapis wiadomości przy `POST /api/chat`
+  - Zapis wiadomości przy `POST /api/chat` (i `POST /api/chat/ag-ui`)
   - Endpoint `POST /api/chat/suggestions`
   - Frontend: sidebar wątków, sugestie, markdown
-- **Blocked by:** Decyzja o migracji na DeepAgents SDK
-
-### [ ] Interleaved streaming — przeplatanie tokenów z domain commandami
-- **Problem:** Obecnie backend zbiera cały tekst odpowiedzi w jeden event `token` na końcu requestu. Domain commandy są emitowane wcześniej, ale nie są przeplatane z tekstem. Frontend nie może wyświetlić zsynchronizowanego wyjaśnienia z demonstracją (np. "zobacz A" → pokaż A → "teraz D" → pokaż D).
-- **Docelowe zachowanie:** Strumień eventów w kolejności chronologicznej: `token` → `domain-command` → `token` → `domain-command` → `interrupt` → `done`.
-- **Do zrobienia:**
-  - W `src/routes/chat.ts` emitować tokeny na bieżąco zamiast batchować do `finalText`
-  - Sprawdzić czy `deepagents` / LangGraph `stream.messages` daje dostęp do tokenów w trakcie generowania
-  - Frontend Angular musi umieć przetwarzać przeplatane eventy (nakładać command na gryf w trakcie wyświetlania tekstu)
-- **Blocked by:** Decyzja o priorytecie — zmiana po stronie backendu i frontendu
+- **Blocked by:** — (niezależne od AG-UI)
 
 ## Lesson / Exercise Execution
 
