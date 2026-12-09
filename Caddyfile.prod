@@ -7,17 +7,10 @@ guitar-app.amadler.pl {
     # TLS od Let's Encrypt (automatycznie)
     tls admin@amadler.pl
 
-    # CORS headers + brak cache dla API (zapobiega serwowaniu starego HTML z cache)
-    header /api/* {
-        Access-Control-Allow-Origin "https://guitar-app.amadler.pl"
-        Access-Control-Allow-Credentials "true"
-        Access-Control-Allow-Methods "GET, POST, PUT, DELETE, OPTIONS"
-        Access-Control-Allow-Headers "Content-Type, Cookie"
-        Cache-Control "no-cache, no-store, must-revalidate"
-        Pragma "no-cache"
-    }
+    # Brak cache dla API (zapobiega serwowaniu starego HTML z cache)
+    header /api/* Cache-Control "no-store"
 
-    # === API — proxy do backendu (MUSI być PRZED SPA) ===
+    # === API — proxy do backendu ===
     handle /api/* {
         reverse_proxy backend:3001
     }
