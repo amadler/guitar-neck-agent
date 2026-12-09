@@ -1,0 +1,31 @@
+#!/bin/sh
+
+DEFAULT_BRANCH=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed "s@.*/@@")
+if [ -z "$DEFAULT_BRANCH" ]; then DEFAULT_BRANCH="master"; fi
+
+# pre-push hook: reads refs being pushed from stdin
+# Format: <local-ref> <local-sha1> <remote-ref> <remote-sha1>
+
+while read local_ref local_sha remote_ref remote_sha; do
+  branch=${remote_ref#refs/heads/}
+
+  # Block push to default branch
+  if [ "$branch" = "$DEFAULT_BRANCH" ]; then
+    echo "ERROR: Pushing $DEFAULT_BRANCH is not allowed."
+    echo "The user pushes the default branch after manual testing."
+    echo "You may only push feature/fix/hotfix branches."
+    exit 1
+  fi
+
+  # Allow feature/fix/hotfix
+  if echo "$branch" | grep -qE "^(feature|fix|hotfix)/"; then
+    continue
+  fi
+
+  # Block other branches
+  echo "ERROR: Pushing branch '$branch' is not allowed."
+  echo "Only feature/*, fix/*, and hotfix/* branches can be pushed."
+  exit 1
+done
+
+exit 0
