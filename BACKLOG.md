@@ -87,21 +87,16 @@
 ### [ ] Wdrożenie na VPS (Virterion)
 - **Plan:** [`plans/vps-deployment-plan.md`](plans/vps-deployment-plan.md) — blueprint wdrożenia na Virterion.
 - **Stan:** VPS już istnieje (Debian 13, 185.204.53.197). Domena `amadler.pl` kupiona.
-- **Do zrobienia (Faza 0):**
+- **Faza 2 — pliki konfiguracyjne:** ✅ Zrobione
+  - [`docker-compose.prod.yml`](docker-compose.prod.yml), [`Caddyfile.prod`](Caddyfile.prod), [`.dockerignore`](.dockerignore), [`Dockerfile`](Dockerfile) (z `NODE_ENV=production`), [`scripts/backup.sh`](scripts/backup.sh), [`scripts/restore.sh`](scripts/restore.sh)
+- **Do zrobienia (Faza 0 + 3-7 — operacyjne):**
   - Sprawdzić czy Docker jest zainstalowany na serwerze
-- **Do zrobienia (Faza 2 — pliki w repo):**
-  - Stworzyć [`docker-compose.prod.yml`](docker-compose.prod.yml) — stack: postgres + backend + caddy, bez n8n
-  - Stworzyć [`Caddyfile.prod`](Caddyfile.prod) — routing dla `guitar-app.amadler.pl` (SPA + API proxy)
-  - Dodać `ENV NODE_ENV=production` do [`Dockerfile`](Dockerfile)
-  - Stworzyć `.dockerignore`
-  - Stworzyć `scripts/backup.sh` + `scripts/restore.sh`
-- **Do zrobienia (Faza 3-7 — operacyjne):**
   - DNS: `guitar-app.amadler.pl` → `185.204.53.197`
   - Sklonować repo na VPS, skonfigurować `.env`
   - Deploy stacka + migracja bazy
   - Zbudować Angular SPA i skonfigurować Caddy do serwowania statik
   - Backupy (pg_dump cron + snapshots Virterion)
-- **Blocker:** Brakujące pliki konfiguracyjne (Faza 2)
+- **Blocker:** DNS + operacje na serwerze (Fazy 0, 3-7)
 
 ---
 
@@ -134,7 +129,7 @@
 
 ## Auth — Password Management
 
-**Plan:** [`plans/password-change-and-case-insensitive-email.md`](plans/password-change-and-case-insensitive-email.md)
+**Plan:** Zarchiwizowany w [`archived-plans-09.12.2026.zip`](archived-plans-09.12.2026.zip) — w pełni zrealizowany.
 
 ### [x] P01 — Normalizacja email (case-insensitive)
 - **Problem:** Rejestracja i logowanie używają `eq(users.email, email)` który w PostgreSQL jest case-sensitive. "User@example.com" i "user@example.com" to dwa różne konta.

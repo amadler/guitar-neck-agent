@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-09 — Audit backlogu + archiwizacja planu password management
+
+### Audit backlogu
+- Zweryfikowano wszystkie itemy [x] względem kodu — wszystkie zrealizowane poprawnie
+- Zaktualizowano blocker VPS Deployment: Faza 2 (pliki konfiguracyjne) ukończona, blocker zmieniony na DNS + operacje serwerowe
+
+### Archiwizacja
+- Zarchiwizowano [`plans/password-change-and-case-insensitive-email.md`](plans/password-change-and-case-insensitive-email.md) — w pełni zrealizowany (P01-P06)
+- Zaktualizowano referencję w [`BACKLOG.md`](BACKLOG.md)
+
+---
+
 ## 2026-12-09 — Izolacja zapisów stanu między kontami (fix bezpieczeństwa)
 
 ### Problem
