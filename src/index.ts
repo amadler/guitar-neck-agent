@@ -9,6 +9,10 @@ import { authRouter } from "./auth/routes.js";
 import { usersRouter } from "./users/routes.js";
 import { credentialsRouter } from "./credentials/routes.js";
 import { progressRouter } from "./progress/routes.js";
+import { chatService } from "./chat/service.js";
+
+// Wire up the real database for ChatService
+chatService.db = db;
 
 // ─── Startup validation ────────────────────────────────────────────────
 

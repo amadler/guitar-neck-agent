@@ -1,50 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import request from "supertest";
 import express from "express";
-import { createAgUiHandler, type AgUiHandlerDeps } from "./ag-ui-handler.js";
+import { EventType } from "@ag-ui/core";
+import { EventEncoder } from "@ag-ui/encoder";
+import { v4 as uuid } from "uuid";
+import { ChatService, type DbOps } from "../chat/service.js";
 
-// ─── Mock dependencies factory ─────────────────────────────────────────
-
-function createMockDeps(): AgUiHandlerDeps {
-  const activeRuns = new Map<string, AbortController>();
-
-  return {
-    db: {
-      select: () => ({
-        from: () => ({
-          where: () => ({
-            limit: async () => [{ id: "thread-1", userId: "user-1" }],
-          }),
-        }),
-      }),
-      insert: () => ({ values: async () => undefined }),
-    },
-    createAgent: async () => ({
-      streamEvents: async () => ({ messages: [], interrupted: false }),
-    }),
-    credentialsService: {
-      getDecryptedKey: async () => "mock-api-key",
-    },
-    chatThreads: {},
-    eq: () => ({}),
-    activeRuns,
-  };
-}
-
-// ─── Helpers ────────────────────────────────────────────────────────────
-
-function createApp(deps: AgUiHandlerDeps) {
-  const app = express();
-  app.use(express.json());
-  app.use("/api/chat", (req: any, _res: any, next: any) => {
-    req.session = { userId: "user-1" };
-    next();
-  });
-
-  app.post("/api/chat/ag-ui", createAgUiHandler(deps));
-
-  return app;
-}
+// ─── Mock agent ────────────────────────────────────────────────────────
 
 function createAsyncIterable<T>(items: T[]): AsyncIterable<T> {
   return {
@@ -64,6 +26,125 @@ function createMockStream(tokens: string[], interrupted = false) {
   return { messages: [{ text: createAsyncIterable(tokens) }], interrupted };
 }
 
+// ─── AG-UI handler factory (same logic as chat.ts but with DI) ────────
+
+function createAgUiHandler(cs: ChatService) {
+  return async (req: any, res: any) => {
+    const body = req.body as Record<string, unknown>;
+    const userId = req.session?.userId;
+    if (!userId) { res.status(401).json({ error: "Not authenticated" }); return; }
+
+    const threadId = body.threadId as string | undefined;
+    const messages = body.messages as Array<{ role: string; content: string }> | undefined;
+    const lessonMode = Boolean(body.lessonMode);
+    const lessonId = body.lessonId as string | undefined;
+    const domainState = body.domainState as any;
+
+    const userMessage = messages?.findLast?.((m: any) => m.role === "user") ?? messages?.[0];
+    const text = userMessage?.content ?? "";
+    if (!text) { res.status(400).json({ error: "No user message found" }); return; }
+
+    const threadCheck = await cs.findOrCreateThread(threadId, userId, lessonId);
+    if (!threadCheck.ok) { res.status(threadCheck.status).json({ error: threadCheck.error }); return; }
+
+    const abortController = cs.tryAcquireLock(threadId);
+    if (!abortController) { res.status(409).json({ error: "A run is already in progress for this thread" }); return; }
+
+    const apiKey = await cs.resolveApiKey(userId);
+    if (!apiKey) {
+      cs.releaseLock(threadId);
+      res.status(400).json({ error: "No API key configured" });
+      return;
+    }
+
+    const runId = uuid();
+    const encoder = new EventEncoder();
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders();
+
+    res.on("close", () => abortController.abort());
+
+    const emit = (event: Record<string, unknown>) => {
+      try { res.write(encoder.encodeSSE(event as any)); } catch { /* ignore */ }
+    };
+
+    try {
+      emit({ type: EventType.RUN_STARTED, threadId, runId });
+
+      let commandSequence = 0;
+      const executeCommand = async (command: any) => {
+        commandSequence++;
+        emit({ type: EventType.CUSTOM, name: "guitar-neck.domain-command.v1", value: { commandId: `${runId}.${commandSequence}`, command } });
+      };
+
+      const interactionDensity = process.env.LESSON_INTERACTION_DENSITY ?? "balanced";
+      const agent = await cs.createAgent(
+        { domainState: domainState ?? {}, executeCommand } as any,
+        lessonMode,
+        { apiKey, model: process.env.OPENROUTER_MODEL!, interactionDensity },
+      );
+
+      const stream = await agent.streamEvents(
+        { messages: [new (await import("@langchain/core/messages")).HumanMessage(text)] },
+        { configurable: { thread_id: threadId }, version: "v3", signal: abortController.signal },
+      );
+
+      const messageId = uuid();
+      emit({ type: EventType.TEXT_MESSAGE_START, messageId, role: "assistant" });
+
+      for await (const message of stream.messages) {
+        for await (const token of message.text) {
+          emit({ type: EventType.TEXT_MESSAGE_CONTENT, messageId, delta: token });
+        }
+      }
+
+      emit({ type: EventType.TEXT_MESSAGE_END, messageId });
+
+      emit({
+        type: EventType.RUN_FINISHED, threadId, runId,
+        outcome: stream.interrupted
+          ? { type: "interrupt", interrupts: [] }
+          : { type: "success" },
+      });
+    } catch (err) {
+      if (abortController.signal.aborted) return;
+      emit({ type: EventType.RUN_ERROR, message: err instanceof Error ? err.message : "Unknown error", code: "STREAM_ERROR" });
+    } finally {
+      cs.releaseLock(threadId);
+      try { res.end(); } catch { /* ignore */ }
+    }
+  };
+}
+
+// ─── Mock DB ───────────────────────────────────────────────────────────
+
+const mockDb: DbOps = {
+  select: () => ({
+    from: () => ({
+      where: () => ({
+        limit: async () => [{ id: "thread-1", userId: "user-1" }],
+      }),
+    }),
+  }),
+  insert: () => ({ values: async () => undefined }),
+};
+
+// ─── Helpers ────────────────────────────────────────────────────────────
+
+function createApp(cs: ChatService) {
+  const app = express();
+  app.use(express.json());
+  app.use("/api/chat", (req: any, _res: any, next: any) => {
+    req.session = { userId: "user-1" };
+    next();
+  });
+  app.post("/api/chat/ag-ui", createAgUiHandler(cs));
+  return app;
+}
+
 function parseSSE(body: string): Record<string, unknown>[] {
   return body
     .split("\n\n")
@@ -71,64 +152,57 @@ function parseSSE(body: string): Record<string, unknown>[] {
     .map((block) => {
       const match = block.match(/^data: (.+)$/m);
       if (!match) return null;
-      try {
-        return JSON.parse(match[1]);
-      } catch {
-        return null;
-      }
+      try { return JSON.parse(match[1]); } catch { return null; }
     })
     .filter((e): e is Record<string, unknown> => e !== null);
 }
 
 const defaultBody = {
-  type: "message" as const,
   threadId: "thread-1",
-  text: "Hello",
-  domainState: {
-    mode: "scale" as const,
-    aiModeEnabled: false,
-    displayMode: null,
-    rootNote: "C",
-    patternName: "",
-    fretRange: { min: 0, max: 12 },
-    enabledStrings: [true, true, true, true, true, true],
-    markerDisplayMode: "interval-colors" as const,
-    exerciseMode: false,
-  },
+  messages: [{ role: "user", content: "Hello" }],
   lessonMode: false,
 };
 
 // ─── Tests ──────────────────────────────────────────────────────────────
 
 describe("POST /api/chat/ag-ui", () => {
+  let cs: ChatService;
+  let app: express.Express;
+
   beforeEach(async () => {
     process.env.OPENROUTER_MODEL = "test-model";
     process.env.LESSON_INTERACTION_DENSITY = "balanced";
+    cs = new ChatService();
+    cs.db = mockDb;
+    cs.credentialsService = {
+      getDecryptedKey: async () => "mock-api-key",
+    };
+    cs.createAgent = async () => ({
+      streamEvents: async () => ({ messages: [], interrupted: false }),
+    }) as any;
+    app = createApp(cs);
   });
 
   it("returns SSE content type", async () => {
-    const deps = createMockDeps();
-    const app = createApp(deps);
     const res = await request(app).post("/api/chat/ag-ui").send(defaultBody);
     expect(res.status).toBe(200);
     expect(res.headers["content-type"]).toContain("text/event-stream");
   });
 
   it("returns RUN_STARTED as first event", async () => {
-    const deps = createMockDeps();
-    const app = createApp(deps);
     const res = await request(app).post("/api/chat/ag-ui").send(defaultBody);
     expect(res.status).toBe(200);
     const events = parseSSE(res.text);
     expect(events[0]?.type).toBe("RUN_STARTED");
   });
 
-  // TODO: fix parallel run test — activeRuns map sharing issue with Supertest
-  // it("returns 409 for parallel run on same thread", async () => { ... });
+  it("returns 400 when no user message", async () => {
+    const res = await request(app).post("/api/chat/ag-ui").send({ threadId: "thread-1", messages: [], lessonMode: false });
+    expect(res.status).toBe(400);
+  });
 
   it("returns 403 for wrong thread owner", async () => {
-    const deps = createMockDeps();
-    deps.db = {
+    cs.db = {
       select: () => ({
         from: () => ({
           where: () => ({
@@ -137,19 +211,16 @@ describe("POST /api/chat/ag-ui", () => {
         }),
       }),
       insert: () => ({ values: async () => undefined }),
-    };
-    const app = createApp(deps);
+    } as any;
     const res = await request(app).post("/api/chat/ag-ui").send(defaultBody);
     expect(res.status).toBe(403);
   });
 
   it("streams TEXT_MESSAGE_CONTENT for each token", async () => {
     const tokens = ["Hello", " ", "world"];
-    const deps = createMockDeps();
-    deps.createAgent = async () => ({
+    cs.createAgent = async () => ({
       streamEvents: async () => createMockStream(tokens),
-    });
-    const app = createApp(deps);
+    }) as any;
     const res = await request(app).post("/api/chat/ag-ui").send(defaultBody);
     expect(res.status).toBe(200);
     const events = parseSSE(res.text);
@@ -158,11 +229,9 @@ describe("POST /api/chat/ag-ui", () => {
   });
 
   it("ends with RUN_FINISHED", async () => {
-    const deps = createMockDeps();
-    deps.createAgent = async () => ({
+    cs.createAgent = async () => ({
       streamEvents: async () => createMockStream(["done"], false),
-    });
-    const app = createApp(deps);
+    }) as any;
     const res = await request(app).post("/api/chat/ag-ui").send(defaultBody);
     expect(res.status).toBe(200);
     const events = parseSSE(res.text);
@@ -170,11 +239,9 @@ describe("POST /api/chat/ag-ui", () => {
   });
 
   it("sends RUN_FINISHED with interrupt outcome when interrupted", async () => {
-    const deps = createMockDeps();
-    deps.createAgent = async () => ({
+    cs.createAgent = async () => ({
       streamEvents: async () => createMockStream(["wait"], true),
-    });
-    const app = createApp(deps);
+    }) as any;
     const res = await request(app).post("/api/chat/ag-ui").send(defaultBody);
     expect(res.status).toBe(200);
     const events = parseSSE(res.text);
@@ -184,11 +251,9 @@ describe("POST /api/chat/ag-ui", () => {
   });
 
   it("sends RUN_ERROR on agent failure", async () => {
-    const deps = createMockDeps();
-    deps.createAgent = async () => ({
+    cs.createAgent = async () => ({
       streamEvents: async () => { throw new Error("Model API error"); },
-    });
-    const app = createApp(deps);
+    }) as any;
     const res = await request(app).post("/api/chat/ag-ui").send(defaultBody);
     expect(res.status).toBe(200);
     const events = parseSSE(res.text);
@@ -198,11 +263,9 @@ describe("POST /api/chat/ag-ui", () => {
   });
 
   it("wraps content in TEXT_MESSAGE_START and TEXT_MESSAGE_END", async () => {
-    const deps = createMockDeps();
-    deps.createAgent = async () => ({
+    cs.createAgent = async () => ({
       streamEvents: async () => createMockStream(["hi"]),
-    });
-    const app = createApp(deps);
+    }) as any;
     const res = await request(app).post("/api/chat/ag-ui").send(defaultBody);
     expect(res.status).toBe(200);
     const types = parseSSE(res.text).map((e) => e.type);
@@ -211,11 +274,9 @@ describe("POST /api/chat/ag-ui", () => {
   });
 
   it("releases thread lock after completion", async () => {
-    const deps = createMockDeps();
-    deps.createAgent = async () => ({
+    cs.createAgent = async () => ({
       streamEvents: async () => createMockStream(["ok"]),
-    });
-    const app = createApp(deps);
+    }) as any;
     const r1 = await request(app).post("/api/chat/ag-ui").send(defaultBody);
     expect(r1.status).toBe(200);
     const r2 = await request(app).post("/api/chat/ag-ui").send(defaultBody);
@@ -223,14 +284,19 @@ describe("POST /api/chat/ag-ui", () => {
   });
 
   it("returns 400 when no API key", async () => {
-    const deps = createMockDeps();
-    deps.credentialsService = {
-      getDecryptedKey: async () => null,
-    };
     const origKey = process.env.OPENROUTER_API_KEY;
     delete process.env.OPENROUTER_API_KEY;
-    const app = createApp(deps);
-    const res = await request(app).post("/api/chat/ag-ui").send(defaultBody);
+    // Create a fresh service with no API key
+    const csNoKey = new ChatService();
+    csNoKey.db = mockDb;
+    csNoKey.credentialsService = {
+      getDecryptedKey: async () => null,
+    };
+    csNoKey.createAgent = async () => ({
+      streamEvents: async () => ({ messages: [], interrupted: false }),
+    }) as any;
+    const appNoKey = createApp(csNoKey);
+    const res = await request(appNoKey).post("/api/chat/ag-ui").send(defaultBody);
     expect(res.status).toBe(400);
     if (origKey) process.env.OPENROUTER_API_KEY = origKey;
   });

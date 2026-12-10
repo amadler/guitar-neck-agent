@@ -6,21 +6,10 @@ import { EventEncoder } from "@ag-ui/encoder";
 import { v4 as uuid } from "uuid";
 import { createAgent, type AgentRunContext } from "../agent.js";
 import type { ChatRequestBody, ChatResponseEvent, DomainCommand, DomainState } from "../types/contract.js";
-import { getWriter } from "../tools/domain-tools.js";
 import { requireAuth } from "../auth/middleware.js";
-import { db } from "../db/client.js";
-import { chatThreads } from "../db/schema/chat_threads.js";
-import { eq } from "drizzle-orm";
-import { credentialsService } from "../credentials/service.js";
-import { createAgUiHandler } from "./ag-ui-handler.js";
+import { chatService } from "../chat/service.js";
 
 export const chatRouter = Router();
-
-/**
- * In-memory lock preventing parallel runs on the same thread.
- * Maps threadId → AbortController for the active run.
- */
-const activeRuns = new Map<string, AbortController>();
 
 const DEFAULT_DOMAIN_STATE: DomainState = {
   mode: "scale",
@@ -34,6 +23,8 @@ const DEFAULT_DOMAIN_STATE: DomainState = {
   exerciseMode: false,
 };
 
+// ─── NDJSON endpoint (existing) ────────────────────────────────────────
+
 chatRouter.post("/", requireAuth, async (req, res) => {
   const {
     type,
@@ -46,35 +37,10 @@ chatRouter.post("/", requireAuth, async (req, res) => {
 
   const userId = req.session.userId!;
 
-  // Validate threadId if provided — must belong to this user
-  try {
-    if (threadId) {
-      const [thread] = await db
-        .select({ id: chatThreads.id, userId: chatThreads.userId })
-        .from(chatThreads)
-        .where(eq(chatThreads.id, threadId))
-        .limit(1);
-
-      if (thread) {
-        // Thread exists — verify ownership
-        if (thread.userId !== userId) {
-          res.status(403).json({ error: "Thread does not belong to this user" });
-          return;
-        }
-      } else {
-        // Thread doesn't exist yet — create it with lessonId
-        await db.insert(chatThreads).values({
-          id: threadId,
-          userId,
-          lessonId: lessonId ?? null,
-        });
-      }
-    }
-  } catch (err) {
-    res.status(503).json({
-      error: "Database unavailable",
-      message: err instanceof Error ? err.message : "Unknown error",
-    });
+  // Thread ownership check
+  const threadCheck = await chatService.findOrCreateThread(threadId, userId, lessonId);
+  if (!threadCheck.ok) {
+    res.status(threadCheck.status).json({ error: threadCheck.error });
     return;
   }
 
@@ -84,21 +50,16 @@ chatRouter.post("/", requireAuth, async (req, res) => {
 
   const resolvedDomainState = domainState ?? DEFAULT_DOMAIN_STATE;
 
-  // Resolve API key — prefer user's encrypted credential, fallback to env for dev
-  const userApiKey = await credentialsService.getDecryptedKey(userId);
-  const apiKey = userApiKey ?? process.env.OPENROUTER_API_KEY;
-
+  // Resolve API key
+  const apiKey = await chatService.resolveApiKey(userId);
   if (!apiKey) {
     emit({ type: "error", message: "No API key configured. Please add your OpenRouter key in settings." });
     res.end();
     return;
   }
 
-  // Command sequencer — ensures deterministic ordering of domain commands
-  // when the LLM calls multiple tools in parallel.
-  // Each command waits for the previous one to finish emitting before proceeding.
+  // Command sequencer
   let commandQueue: Promise<void> = Promise.resolve();
-
   const executeCommand = async (command: DomainCommand) => {
     await (commandQueue = commandQueue.then(() => {
       emit({ type: "domain-command", command });
@@ -125,50 +86,32 @@ chatRouter.post("/", requireAuth, async (req, res) => {
     const input =
       type === "resume"
         ? new Command({ resume: text })
-        : {
-          messages: [new HumanMessage(text)],
-        };
+        : { messages: [new HumanMessage(text)] };
 
-    const stream = await agent.streamEvents(
-      input,
-      {
-        configurable: { thread_id: threadId },
-        version: "v3",
-      },
-    );
+    const stream = await agent.streamEvents(input, {
+      configurable: { thread_id: threadId },
+      version: "v3",
+    });
 
     let finalText = "";
     for await (const message of stream.messages) {
       let currentText = "";
-
       for await (const token of message.text) {
         currentText += token;
       }
-
       if (currentText.trim()) {
         finalText = currentText;
       }
     }
 
     if (finalText) {
-      emit({
-        type: "token",
-        text: finalText,
-        contentType: 'text/markdown',
-      });
+      emit({ type: "token", text: finalText, contentType: "text/markdown" });
     }
 
-    emit({
-      type: "interrupt",
-      waitingForUser: Boolean(stream.interrupted),
-    });
-
+    emit({ type: "interrupt", waitingForUser: Boolean(stream.interrupted) });
     emit({ type: "done" });
   } catch (err) {
-    emit({
-      type: "error",
-      message: err instanceof Error ? err.message : "Unknown error",
-    });
+    emit({ type: "error", message: err instanceof Error ? err.message : "Unknown error" });
   } finally {
     res.end();
   }
@@ -176,11 +119,161 @@ chatRouter.post("/", requireAuth, async (req, res) => {
 
 // ─── AG-UI endpoint ────────────────────────────────────────────────────
 
-chatRouter.post("/ag-ui", requireAuth, createAgUiHandler({
-  db,
-  createAgent,
-  credentialsService,
-  chatThreads,
-  eq,
-  activeRuns,
-}));
+chatRouter.post("/ag-ui", requireAuth, async (req, res) => {
+  const body = req.body as Record<string, unknown>;
+  const userId = req.session.userId!;
+
+  // ── Parse AG-UI RunAgentInput ──────────────────────────────────────
+  // AG-UI sends: { threadId, messages: [{ role, content }], lessonMode, lessonId, domainState }
+  const threadId = body.threadId as string | undefined;
+  const messages = body.messages as Array<{ role: string; content: string }> | undefined;
+  const lessonMode = Boolean(body.lessonMode);
+  const lessonId = body.lessonId as string | undefined;
+  const domainState = body.domainState as DomainState | undefined;
+
+  // Extract text from the last user message
+  let userMessage: { role: string; content: string } | undefined;
+  if (messages && messages.length > 0) {
+    // Find the last user message
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === "user") {
+        userMessage = messages[i];
+        break;
+      }
+    }
+    // Fall back to first message if no user message found
+    if (!userMessage) userMessage = messages[0];
+  }
+  const text = userMessage?.content ?? "";
+
+  if (!text) {
+    res.status(400).json({ error: "No user message found" });
+    return;
+  }
+
+  // ── Thread ownership check ─────────────────────────────────────────
+  const threadCheck = await chatService.findOrCreateThread(threadId, userId, lessonId);
+  if (!threadCheck.ok) {
+    res.status(threadCheck.status).json({ error: threadCheck.error });
+    return;
+  }
+
+  // ── Thread lock (atomic — no await between check and set) ──────────
+  const abortController = chatService.tryAcquireLock(threadId);
+  if (!abortController) {
+    res.status(409).json({ error: "A run is already in progress for this thread" });
+    return;
+  }
+
+  // ── Resolve API key ───────────────────────────────────────────────
+  const apiKey = await chatService.resolveApiKey(userId);
+  if (!apiKey) {
+    chatService.releaseLock(threadId);
+    res.status(400).json({ error: "No API key configured. Please add your OpenRouter key in settings." });
+    return;
+  }
+
+  // ── SSE setup ─────────────────────────────────────────────────────
+  const runId = uuid();
+  const encoder = new EventEncoder();
+
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.setHeader("Connection", "keep-alive");
+  res.flushHeaders();
+
+  // Handle client disconnect — listen on response close, not request
+  res.on("close", () => {
+    abortController.abort();
+  });
+
+  const emit = (event: Record<string, unknown>) => {
+    try {
+      const sseData = encoder.encodeSSE(event as any);
+      res.write(sseData);
+    } catch {
+      // Response may be closed
+    }
+  };
+
+  const resolvedDomainState = domainState ?? DEFAULT_DOMAIN_STATE;
+
+  try {
+    // ── RUN_STARTED ─────────────────────────────────────────────────
+    emit({ type: EventType.RUN_STARTED, threadId, runId });
+
+    // ── Agent setup ─────────────────────────────────────────────────
+    let commandSequence = 0;
+    const executeCommand = async (command: DomainCommand) => {
+      commandSequence++;
+      emit({
+        type: EventType.CUSTOM,
+        name: "guitar-neck.domain-command.v1",
+        value: { commandId: `${runId}.${commandSequence}`, command },
+      });
+    };
+
+    const ctx: AgentRunContext = {
+      domainState: resolvedDomainState,
+      executeCommand,
+    };
+
+    const interactionDensity = process.env.LESSON_INTERACTION_DENSITY ?? "balanced";
+
+    const agent = await createAgent(ctx, lessonMode, {
+      apiKey,
+      model: process.env.OPENROUTER_MODEL!,
+      interactionDensity,
+    });
+
+    const input = { messages: [new HumanMessage(text)] };
+
+    const stream = await agent.streamEvents(input, {
+      configurable: { thread_id: threadId },
+      version: "v3",
+      signal: abortController.signal,
+    });
+
+    // ── Stream tokens as TEXT_MESSAGE_CONTENT ───────────────────────
+    const messageId = uuid();
+    emit({ type: EventType.TEXT_MESSAGE_START, messageId, role: "assistant" });
+
+    for await (const message of stream.messages) {
+      for await (const token of message.text) {
+        emit({ type: EventType.TEXT_MESSAGE_CONTENT, messageId, delta: token });
+      }
+    }
+
+    emit({ type: EventType.TEXT_MESSAGE_END, messageId });
+
+    // ── RUN_FINISHED ────────────────────────────────────────────────
+    if (stream.interrupted) {
+      emit({
+        type: EventType.RUN_FINISHED,
+        threadId,
+        runId,
+        outcome: { type: "interrupt", interrupts: [] },
+      });
+    } else {
+      emit({
+        type: EventType.RUN_FINISHED,
+        threadId,
+        runId,
+        outcome: { type: "success" },
+      });
+    }
+  } catch (err) {
+    if (abortController.signal.aborted) {
+      return; // Client disconnected
+    }
+    emit({
+      type: EventType.RUN_ERROR,
+      message: err instanceof Error ? err.message : "Unknown error",
+      code: "STREAM_ERROR",
+    });
+  } finally {
+    chatService.releaseLock(threadId);
+    try { res.end(); } catch { /* ignore */ }
+  }
+});
