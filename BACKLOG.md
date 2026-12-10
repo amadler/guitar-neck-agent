@@ -39,7 +39,7 @@
 **Review:** [`plans/agui-migration-plan-review.md`](plans/agui-migration-plan-review.md)
 **ADR:** [`docs/adr/0001-adopt-agui-protocol.md`](docs/adr/0001-adopt-agui-protocol.md)
 
-### [ ] PR 1: Backend — kontrakt AG-UI i testy
+### [x] PR 1: Backend — kontrakt AG-UI i testy
 - Nowy endpoint `POST /api/chat/ag-ui` obok istniejącego NDJSON
 - `EventEncoder` z `@ag-ui/client` do SSE
 - `getWriter(config)` w toolach do `CUSTOM` eventów (domain commandy)
@@ -49,7 +49,7 @@
 - **Zależności:** [`src/routes/chat.ts`](src/routes/chat.ts), [`src/tools/domain-tools.ts`](src/tools/domain-tools.ts)
 - **Kryterium:** Prawdziwy HttpAgent przechodzi testy kontraktu strumienia
 
-### [ ] PR 2: Free Chat za flagą
+### [x] PR 2: Free Chat za flagą
 - Instalacja `@copilotkit/angular@0.7.0` + `@ag-ui/client@1.0.5` (frontend)
 - Modyfikacja `ChatApiService` i `stream-helper.ts` — wybór transportu za flagą
 - AG-UI eventy → istniejący model widoku
@@ -57,7 +57,7 @@
 - **Zależności:** PR 1
 - **Kryterium:** UI wyświetla pierwszy tekst przed końcem runu, zmiana gryfu między fragmentami
 
-### [ ] PR 3: Lesson Mode za flagą
+### [x] PR 3: Lesson Mode za flagą
 - Pauza: `RUN_FINISHED.outcome.type === "interrupt"` + `resume[]`
 - Start lekcji (`intent: "lesson-start"`)
 - Zgłoszenie ćwiczenia (`intent: "exercise-submitted"`)
@@ -65,7 +65,7 @@
 - **Zależności:** PR 2
 - **Kryterium:** Start lekcji nie pokazuje promptu, powrót do NDJSON lekcji działa
 
-### [ ] PR 4: Wdrożenie i cleanup
+### [x] PR 4: Wdrożenie i cleanup
 - Testy za Caddy (flush, proxy, rozłączenie)
 - Włączenie flag dla obu trybów
 - Decyzja o usunięciu NDJSON

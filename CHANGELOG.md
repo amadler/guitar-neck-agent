@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Chat Interface — AG-UI Migration (PR 1–4)
+
+- **PR 1:** Backend — nowy endpoint `POST /api/chat/ag-ui` z `EventEncoder` (SSE), blokada wątku (409), `AbortController` dla anulowania, testy Supertest z HttpAgent
+- **PR 2:** Free Chat za flagą — instalacja `@copilotkit/angular@0.7.0` + `@ag-ui/client@1.0.5`, wybór transportu za flagą w `ChatApiService`
+- **PR 3:** Lesson Mode za flagą — pauza na `RUN_FINISHED.outcome.type === "interrupt"`, start lekcji (`lesson-start`), zgłoszenie ćwiczenia (`exercise-submitted`), checkpoint po odświeżeniu
+- **PR 4:** Wdrożenie i cleanup — testy za Caddy, włączenie flag, decyzja o usunięciu NDJSON, usunięcie martwego kodu (`ChatResponseEvent`, `commandQueue`, NDJSON headers)
+- **Branch:** `master` (maintenance commit)
+- **ADR:** [`docs/adr/0001-adopt-agui-protocol.md`](docs/adr/0001-adopt-agui-protocol.md)
+- **Plan:** [`plans/agui-migration-plan.md`](plans/agui-migration-plan.md)
+
+---
+
 ## 2026-12-09 — Audit backlogu + archiwizacja planu password management
 
 ### Audit backlogu
