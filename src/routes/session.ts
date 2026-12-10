@@ -91,7 +91,11 @@ sessionRouter.get("/threads/:id/state", requireAuth, async (req, res) => {
 
     // Fallback for older sessions: if waitingForUser is true but no
     // interruptIds saved, read the pending interrupt ID from the
-    // LangGraph checkpoint.
+    // LangGraph checkpoint_writes table.
+    //
+    // The checkpoint's pending_interrupts field stores { resumable, ns }
+    // without IDs. Actual interrupt IDs live in checkpoint_writes which
+    // stores task outputs. We query both sources to maximize robustness.
     let resolvedInterruptIds = row.interruptIds;
     if (row.waitingForUser && !row.interruptIds) {
       try {
@@ -107,12 +111,66 @@ sessionRouter.get("/threads/:id/state", requireAuth, async (req, res) => {
             LIMIT 1
           `,
         );
+
         if (cp?.checkpoint) {
+          // 1. Try pending_interrupts (some LangGraph versions include IDs)
           const pending = (cp.checkpoint as any)["pending_interrupts"] as
-            | Array<{ id: string }>
+            | Array<{ id?: string; interruptId?: string; resumable?: boolean; ns?: string[] }>
             | undefined;
+
           if (pending && pending.length > 0) {
-            resolvedInterruptIds = pending.map((i) => i.id);
+            const ids = pending
+              .filter((p: any) => p.id || p.interruptId)
+              .map((p: any) => p.id ?? p.interruptId)
+              .filter(Boolean);
+
+            if (ids.length > 0) {
+              resolvedInterruptIds = ids;
+            } else {
+              // 2. No IDs in pending_interrupts — read from checkpoint_writes
+              // which stores task output data including interrupt values.
+              const writes = await db.execute<Array<{
+                task_id: string;
+                channel: string;
+                blob: Buffer;
+              }>>(
+                sql`
+                  SELECT cw.task_id, cw.channel, cw.blob
+                  FROM public.checkpoint_writes cw
+                  WHERE cw.thread_id = ${threadId}
+                    AND cw.checkpoint_id = ${cp.checkpoint_id}
+                  ORDER BY cw.task_id, cw.idx
+                `,
+              );
+
+              if (writes && writes.length > 0) {
+                const found: string[] = [];
+                for (const w of writes as any[]) {
+                  try {
+                    // Blob may be a Buffer or already a string
+                    const raw = w.blob instanceof Buffer
+                      ? w.blob.toString('utf-8')
+                      : typeof w.blob === 'string'
+                        ? w.blob
+                        : null;
+                    if (!raw) continue;
+
+                    // Try to parse as JSON — interrupt data is often
+                    // serialized as { id, ... } or { interruptId, ... }
+                    const data = JSON.parse(raw);
+                    const id = data.id ?? data.interruptId;
+                    if (id && !found.includes(id)) {
+                      found.push(id);
+                    }
+                  } catch {
+                    // Blob may be non-JSON binary — skip
+                  }
+                }
+                if (found.length > 0) {
+                  resolvedInterruptIds = found;
+                }
+              }
+            }
           }
         }
       } catch {
