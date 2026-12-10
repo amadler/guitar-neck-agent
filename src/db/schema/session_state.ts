@@ -14,6 +14,7 @@ export const sessionState = pgTable("session_state", {
   lessonId: varchar("lesson_id", { length: 255 }),
   waitingForUser: jsonb("waiting_for_user"),
   exerciseId: varchar("exercise_id", { length: 255 }),
+  interruptIds: jsonb("interrupt_ids"),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 

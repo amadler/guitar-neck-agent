@@ -3,7 +3,7 @@ import { requireAuth } from "../auth/middleware.js";
 import { db } from "../db/client.js";
 import { sessionState } from "../db/schema/session_state.js";
 import { chatThreads } from "../db/schema/chat_threads.js";
-import { eq, and, desc, isNull } from "drizzle-orm";
+import { eq, and, desc, isNull, sql } from "drizzle-orm";
 
 export const sessionRouter = Router();
 
@@ -89,12 +89,44 @@ sessionRouter.get("/threads/:id/state", requireAuth, async (req, res) => {
       return;
     }
 
+    // Fallback for older sessions: if waitingForUser is true but no
+    // interruptIds saved, read the pending interrupt ID from the
+    // LangGraph checkpoint.
+    let resolvedInterruptIds = row.interruptIds;
+    if (row.waitingForUser && !row.interruptIds) {
+      try {
+        const [cp] = await db.execute<{
+          checkpoint_id: string;
+          checkpoint: Record<string, unknown>;
+        }>(
+          sql`
+            SELECT checkpoint_id, checkpoint
+            FROM public.checkpoints
+            WHERE thread_id = ${threadId}
+            ORDER BY checkpoint_id DESC
+            LIMIT 1
+          `,
+        );
+        if (cp?.checkpoint) {
+          const pending = (cp.checkpoint as any)["pending_interrupts"] as
+            | Array<{ id: string }>
+            | undefined;
+          if (pending && pending.length > 0) {
+            resolvedInterruptIds = pending.map((i) => i.id);
+          }
+        }
+      } catch {
+        // Checkpoint query is best-effort — fall back to empty array
+      }
+    }
+
     res.json({
       domainState: row.domainState,
       messages: row.messages,
       lessonId: row.lessonId,
       waitingForUser: row.waitingForUser,
       exerciseId: row.exerciseId,
+      interruptIds: resolvedInterruptIds,
     });
   } catch (err) {
     res.status(503).json({
@@ -108,7 +140,7 @@ sessionRouter.get("/threads/:id/state", requireAuth, async (req, res) => {
 sessionRouter.put("/threads/:id/state", requireAuth, async (req, res) => {
   const userId = req.session.userId!;
   const threadId = req.params.id;
-  const { domainState, messages, lessonId, waitingForUser, exerciseId } = req.body;
+  const { domainState, messages, lessonId, waitingForUser, exerciseId, interruptIds } = req.body;
 
   if (!domainState || !messages) {
     res.status(400).json({ error: "domainState and messages are required" });
@@ -157,6 +189,7 @@ sessionRouter.put("/threads/:id/state", requireAuth, async (req, res) => {
         lessonId,
         waitingForUser,
         exerciseId,
+        interruptIds,
         updatedAt: new Date(),
       })
       .onConflictDoUpdate({
@@ -167,6 +200,7 @@ sessionRouter.put("/threads/:id/state", requireAuth, async (req, res) => {
           lessonId,
           waitingForUser,
           exerciseId,
+          interruptIds,
           updatedAt: new Date(),
         },
       });
