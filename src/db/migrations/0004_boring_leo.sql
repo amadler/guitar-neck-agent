@@ -1,0 +1,1 @@
+ALTER TABLE "session_state" ADD COLUMN "interrupt_ids" jsonb;

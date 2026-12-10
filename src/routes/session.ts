@@ -3,7 +3,8 @@ import { requireAuth } from "../auth/middleware.js";
 import { db } from "../db/client.js";
 import { sessionState } from "../db/schema/session_state.js";
 import { chatThreads } from "../db/schema/chat_threads.js";
-import { eq, and, desc, isNull, sql } from "drizzle-orm";
+import { eq, and, desc, isNull } from "drizzle-orm";
+import { createAgent } from "../agent.js";
 
 export const sessionRouter = Router();
 
@@ -90,91 +91,46 @@ sessionRouter.get("/threads/:id/state", requireAuth, async (req, res) => {
     }
 
     // Fallback for older sessions: if waitingForUser is true but no
-    // interruptIds saved, read the pending interrupt ID from the
-    // LangGraph checkpoint_writes table.
-    //
-    // The checkpoint's pending_interrupts field stores { resumable, ns }
-    // without IDs. Actual interrupt IDs live in checkpoint_writes which
-    // stores task outputs. We query both sources to maximize robustness.
+    // interruptIds saved, read the pending interrupt IDs from the
+    // lesson graph via getState().tasks[].interrupts.
     let resolvedInterruptIds = row.interruptIds;
     if (row.waitingForUser && !row.interruptIds) {
       try {
-        const [cp] = await db.execute<{
-          checkpoint_id: string;
-          checkpoint: Record<string, unknown>;
-        }>(
-          sql`
-            SELECT checkpoint_id, checkpoint
-            FROM public.checkpoints
-            WHERE thread_id = ${threadId}
-            ORDER BY checkpoint_id DESC
-            LIMIT 1
-          `,
+        const agent = await createAgent(
+          {
+            domainState: (row.domainState ?? { mode: "scale" }) as any,
+            executeCommand: async () => {},
+          },
+          true, // lessonMode — we need the WaitForUser tool
+          {
+            apiKey: process.env.OPENROUTER_API_KEY ?? "sk-placeholder",
+            model: process.env.OPENROUTER_MODEL ?? "openrouter/anthropic/claude-sonnet",
+            interactionDensity: "balanced",
+          },
         );
 
-        if (cp?.checkpoint) {
-          // 1. Try pending_interrupts (some LangGraph versions include IDs)
-          const pending = (cp.checkpoint as any)["pending_interrupts"] as
-            | Array<{ id?: string; interruptId?: string; resumable?: boolean; ns?: string[] }>
-            | undefined;
+        // getState returns StateSnapshot with tasks[].interrupts[].id
+        const state = await (agent as any).getState({
+          configurable: { thread_id: threadId },
+        }) as { tasks?: Array<{ interrupts?: Array<{ id?: string }> }> } | undefined;
 
-          if (pending && pending.length > 0) {
-            const ids = pending
-              .filter((p: any) => p.id || p.interruptId)
-              .map((p: any) => p.id ?? p.interruptId)
-              .filter(Boolean);
-
-            if (ids.length > 0) {
-              resolvedInterruptIds = ids;
-            } else {
-              // 2. No IDs in pending_interrupts — read from checkpoint_writes
-              // which stores task output data including interrupt values.
-              const writes = await db.execute<Array<{
-                task_id: string;
-                channel: string;
-                blob: Buffer;
-              }>>(
-                sql`
-                  SELECT cw.task_id, cw.channel, cw.blob
-                  FROM public.checkpoint_writes cw
-                  WHERE cw.thread_id = ${threadId}
-                    AND cw.checkpoint_id = ${cp.checkpoint_id}
-                  ORDER BY cw.task_id, cw.idx
-                `,
-              );
-
-              if (writes && writes.length > 0) {
-                const found: string[] = [];
-                for (const w of writes as any[]) {
-                  try {
-                    // Blob may be a Buffer or already a string
-                    const raw = w.blob instanceof Buffer
-                      ? w.blob.toString('utf-8')
-                      : typeof w.blob === 'string'
-                        ? w.blob
-                        : null;
-                    if (!raw) continue;
-
-                    // Try to parse as JSON — interrupt data is often
-                    // serialized as { id, ... } or { interruptId, ... }
-                    const data = JSON.parse(raw);
-                    const id = data.id ?? data.interruptId;
-                    if (id && !found.includes(id)) {
-                      found.push(id);
-                    }
-                  } catch {
-                    // Blob may be non-JSON binary — skip
-                  }
-                }
-                if (found.length > 0) {
-                  resolvedInterruptIds = found;
+        if (state && state.tasks) {
+          const ids: string[] = [];
+          for (const task of state.tasks) {
+            if (task.interrupts) {
+              for (const interrupt of task.interrupts) {
+                if (interrupt.id) {
+                  ids.push(interrupt.id);
                 }
               }
             }
           }
+          if (ids.length > 0) {
+            resolvedInterruptIds = ids;
+          }
         }
       } catch {
-        // Checkpoint query is best-effort — fall back to empty array
+        // getState is best-effort — fall back to empty array
       }
     }
 
