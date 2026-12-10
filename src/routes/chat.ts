@@ -222,15 +222,14 @@ chatRouter.post("/ag-ui", requireAuth, async (req, res) => {
     // ── RUN_FINISHED ────────────────────────────────────────────────
     if (stream.interrupted) {
       // Extract pause IDs from stream metadata
-      // stream.interrupts may contain [{ interruptId, message }] from DeepAgent
-      // Extract pause IDs and questions from stream metadata
-      // DeepAgent interrupts may have: interruptId, id, prompt, message, reason, value
+      // LangGraph v3 interrupt() returns: { interruptId, payload: { prompt: "..." } }
+      // Map to AG-UI: { id, reason: "wait_for_user", message: "..." }
       const interrupts = (stream as any).interrupts?.map?.((i: any) => {
-        // Try all possible field names for the prompt/question
-        const reason = i.reason ?? i.message ?? i.prompt ?? i.value?.prompt ?? i.value?.message ?? "";
+        const message = i.payload?.prompt ?? i.payload?.message ?? i.reason ?? i.message ?? i.prompt ?? "";
         return {
           id: i.interruptId ?? i.id,
-          reason,
+          reason: "wait_for_user",
+          message,
         };
       }) ?? [];
       emit({

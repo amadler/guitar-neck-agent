@@ -159,9 +159,13 @@ describe("POST /api/chat/ag-ui", () => {
     expect(events[events.length - 1]?.type).toBe("RUN_FINISHED");
   });
 
-  it("sends RUN_FINISHED with interrupt outcome when interrupted", async () => {
+  it("sends RUN_FINISHED with interrupt outcome, id, reason=wait_for_user and message from payload.prompt", async () => {
+    // LangGraph v3 interrupt() returns: { interruptId, payload: { prompt: "..." } }
+    const mockInterrupts = [
+      { interruptId: "pause-1", payload: { prompt: "Który próg?" } },
+    ];
     chatService.createAgent = async () => ({
-      streamEvents: async () => createMockStream(["wait"], true),
+      streamEvents: async () => ({ messages: [], interrupted: true, interrupts: mockInterrupts }),
     }) as any;
     const res = await request(app).post("/api/chat/ag-ui").send(defaultBody);
     expect(res.status).toBe(200);
@@ -169,6 +173,10 @@ describe("POST /api/chat/ag-ui", () => {
     const last = events[events.length - 1];
     expect(last.type).toBe("RUN_FINISHED");
     expect((last as any).outcome?.type).toBe("interrupt");
+    expect((last as any).outcome?.interrupts?.length).toBeGreaterThanOrEqual(1);
+    expect((last as any).outcome?.interrupts?.[0]?.id).toBe("pause-1");
+    expect((last as any).outcome?.interrupts?.[0]?.reason).toBe("wait_for_user");
+    expect((last as any).outcome?.interrupts?.[0]?.message).toBe("Który próg?");
   });
 
   it("sends RUN_ERROR on agent failure", async () => {
