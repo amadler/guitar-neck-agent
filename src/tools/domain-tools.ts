@@ -1,6 +1,6 @@
 import { tool } from "langchain/tools";
 import { z } from "zod";
-import { DomainCommand, DomainState } from "../types/contract";
+import type { DomainCommand, DomainState } from "../types/contract";
 import { interrupt } from "@langchain/langgraph";
 
 interface ToolContext {
@@ -350,4 +350,25 @@ export function createDomainTools(ctx: ToolContext) {
       },
     ),
   ];
+}
+
+/**
+ * Creates a writer for emitting AG-UI CUSTOM events from domain tools.
+ *
+ * The `emit` callback is provided by the route handler to write to the SSE stream.
+ * Domain commands are wrapped in CUSTOM events with a `domain_command` type
+ * so the frontend can route them to the guitar neck renderer.
+ *
+ * @param config - Object with an `emit` function that writes AG-UI events to the response
+ * @returns A writer with a `domain` method for emitting domain commands
+ */
+export function getWriter(config: { emit: (event: string, data: unknown) => void }) {
+  return {
+    domain: (command: DomainCommand) => {
+      config.emit("CUSTOM", {
+        type: "domain_command",
+        command,
+      });
+    },
+  };
 }

@@ -1,15 +1,26 @@
 import { Router } from "express";
 import { HumanMessage } from "@langchain/core/messages";
 import { Command } from "@langchain/langgraph";
+import { EventType } from "@ag-ui/core";
+import { EventEncoder } from "@ag-ui/encoder";
+import { v4 as uuid } from "uuid";
 import { createAgent, type AgentRunContext } from "../agent.js";
 import type { ChatRequestBody, ChatResponseEvent, DomainCommand, DomainState } from "../types/contract.js";
+import { getWriter } from "../tools/domain-tools.js";
 import { requireAuth } from "../auth/middleware.js";
 import { db } from "../db/client.js";
 import { chatThreads } from "../db/schema/chat_threads.js";
 import { eq } from "drizzle-orm";
 import { credentialsService } from "../credentials/service.js";
+import { createAgUiHandler } from "./ag-ui-handler.js";
 
 export const chatRouter = Router();
+
+/**
+ * In-memory lock preventing parallel runs on the same thread.
+ * Maps threadId → AbortController for the active run.
+ */
+const activeRuns = new Map<string, AbortController>();
 
 const DEFAULT_DOMAIN_STATE: DomainState = {
   mode: "scale",
@@ -162,3 +173,14 @@ chatRouter.post("/", requireAuth, async (req, res) => {
     res.end();
   }
 });
+
+// ─── AG-UI endpoint ────────────────────────────────────────────────────
+
+chatRouter.post("/ag-ui", requireAuth, createAgUiHandler({
+  db,
+  createAgent,
+  credentialsService,
+  chatThreads,
+  eq,
+  activeRuns,
+}));
