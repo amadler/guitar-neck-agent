@@ -243,16 +243,13 @@ describe("POST /api/chat/ag-ui", () => {
     expect(res.status).toBe(200);
   });
 
-  it("handles resume intent", async () => {
+  it("handles standard AG-UI resume[]", async () => {
     const resumeBody = {
       threadId: "thread-1",
       messages: [],
+      resume: [{ interruptId: "pause-1", status: "resolved", payload: "continue" }],
       forwardedProps: {
-        guitarNeck: {
-          mode: "free",
-          intent: "resume",
-          resumePayload: { interruptId: "pause-1", status: "resolved" },
-        },
+        guitarNeck: { mode: "free", intent: "resume" },
       },
     };
     const res = await request(app).post("/api/chat/ag-ui").send(resumeBody);

@@ -105,9 +105,9 @@ chatRouter.post("/ag-ui", requireAuth, async (req, res) => {
   // Read domainState from forwardedProps.guitarNeck.domainState (AG-UI convention)
   const domainState = (guitarNeck?.domainState as DomainState | undefined) ?? DEFAULT_DOMAIN_STATE;
 
-  // For resume, the text comes from the resume payload, not from messages
-  // Resume uses Command({ resume: payload }) where payload is the resume data
-  const isResume = intent === "resume" || body.type === "resume";
+  // Detect resume: either from intent, body.type, or presence of resume[] in body
+  const bodyResume = body.resume as Array<{ interruptId: string; status: string; payload?: string }> | undefined;
+  const isResume = intent === "resume" || body.type === "resume" || (bodyResume && bodyResume.length > 0);
 
   // Extract text from the last user message (for non-resume requests)
   let text = "";
@@ -118,7 +118,7 @@ chatRouter.post("/ag-ui", requireAuth, async (req, res) => {
     if (!text && messages.length > 0) text = messages[0].content;
   }
 
-  // Resume requests may have empty text — that's OK, the resume payload is in forwardedProps
+  // Resume requests may have empty text — that's OK
   if (!text && !isResume) {
     res.status(400).json({ error: "No user message found" });
     return;
@@ -183,8 +183,20 @@ chatRouter.post("/ag-ui", requireAuth, async (req, res) => {
       apiKey, model: process.env.OPENROUTER_MODEL!, interactionDensity,
     });
 
+    // Build resume payload from standard AG-UI resume[] or from forwardedProps
+    let resumePayload: Record<string, unknown> = {};
+    if (isResume) {
+      if (bodyResume && bodyResume.length > 0) {
+        // Standard AG-UI resume format: resume: [{ interruptId, status, payload }]
+        resumePayload = bodyResume[0];
+      } else if (guitarNeck?.resumePayload) {
+        // Fallback to forwardedProps
+        resumePayload = guitarNeck.resumePayload as Record<string, unknown>;
+      }
+    }
+
     const input = isResume
-      ? new Command({ resume: text || JSON.stringify(guitarNeck?.resumePayload ?? {}) })
+      ? new Command({ resume: JSON.stringify(resumePayload) })
       : { messages: [new HumanMessage(text)] };
 
     const stream = await agent.streamEvents(input, {
@@ -211,7 +223,7 @@ chatRouter.post("/ag-ui", requireAuth, async (req, res) => {
       // stream.interrupts may contain [{ interruptId, message }] from DeepAgent
       const interrupts = (stream as any).interrupts?.map?.((i: any) => ({
         id: i.interruptId ?? i.id,
-        message: i.message ?? i.prompt ?? "",
+        reason: i.reason ?? i.message ?? i.prompt ?? "",
       })) ?? [];
       emit({
         type: EventType.RUN_FINISHED,
