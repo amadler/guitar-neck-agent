@@ -243,17 +243,29 @@ describe("POST /api/chat/ag-ui", () => {
     expect(res.status).toBe(200);
   });
 
-  it("handles standard AG-UI resume[]", async () => {
+  it("handles standard AG-UI resume[] with payload as answer text", async () => {
+    // Track what text was sent to the agent
+    let capturedResumeText = "";
+    chatService.createAgent = async (ctx: any, lessonMode: boolean, config: any) => ({
+      streamEvents: async (input: any) => {
+        // Capture the resume text from Command
+        if (input.resume) capturedResumeText = input.resume;
+        return { messages: [], interrupted: false };
+      },
+    }) as any;
+
     const resumeBody = {
       threadId: "thread-1",
       messages: [],
-      resume: [{ interruptId: "pause-1", status: "resolved", payload: "continue" }],
+      resume: [{ interruptId: "pause-1", status: "resolved", payload: "piąty" }],
       forwardedProps: {
         guitarNeck: { mode: "free", intent: "resume" },
       },
     };
     const res = await request(app).post("/api/chat/ag-ui").send(resumeBody);
     expect(res.status).toBe(200);
+    // Verify the graph received just the answer text, not the entire resume object
+    expect(capturedResumeText).toBe("piąty");
   });
 
   // ─── Text/command interleaving ───────────────────────────────────────

@@ -183,20 +183,22 @@ chatRouter.post("/ag-ui", requireAuth, async (req, res) => {
       apiKey, model: process.env.OPENROUTER_MODEL!, interactionDensity,
     });
 
-    // Build resume payload from standard AG-UI resume[] or from forwardedProps
-    let resumePayload: Record<string, unknown> = {};
+    // Build resume input for the graph
+    // The graph expects the user's answer text, not the entire resume object
+    let resumeText = text;
     if (isResume) {
       if (bodyResume && bodyResume.length > 0) {
-        // Standard AG-UI resume format: resume: [{ interruptId, status, payload }]
-        resumePayload = bodyResume[0];
+        // Standard AG-UI resume: resume: [{ interruptId, status, payload }]
+        // 'payload' contains the actual user response (e.g., "piąty")
+        resumeText = (bodyResume[0].payload as string | undefined) ?? text;
       } else if (guitarNeck?.resumePayload) {
-        // Fallback to forwardedProps
-        resumePayload = guitarNeck.resumePayload as Record<string, unknown>;
+        const rp = guitarNeck.resumePayload as Record<string, unknown>;
+        resumeText = (rp.payload as string | undefined) ?? (rp.text as string | undefined) ?? text;
       }
     }
 
     const input = isResume
-      ? new Command({ resume: JSON.stringify(resumePayload) })
+      ? new Command({ resume: resumeText })
       : { messages: [new HumanMessage(text)] };
 
     const stream = await agent.streamEvents(input, {
@@ -221,10 +223,16 @@ chatRouter.post("/ag-ui", requireAuth, async (req, res) => {
     if (stream.interrupted) {
       // Extract pause IDs from stream metadata
       // stream.interrupts may contain [{ interruptId, message }] from DeepAgent
-      const interrupts = (stream as any).interrupts?.map?.((i: any) => ({
-        id: i.interruptId ?? i.id,
-        reason: i.reason ?? i.message ?? i.prompt ?? "",
-      })) ?? [];
+      // Extract pause IDs and questions from stream metadata
+      // DeepAgent interrupts may have: interruptId, id, prompt, message, reason, value
+      const interrupts = (stream as any).interrupts?.map?.((i: any) => {
+        // Try all possible field names for the prompt/question
+        const reason = i.reason ?? i.message ?? i.prompt ?? i.value?.prompt ?? i.value?.message ?? "";
+        return {
+          id: i.interruptId ?? i.id,
+          reason,
+        };
+      }) ?? [];
       emit({
         type: EventType.RUN_FINISHED,
         threadId, runId,
