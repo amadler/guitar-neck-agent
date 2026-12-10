@@ -65,7 +65,12 @@ function parseSSE(body: string): Record<string, unknown>[] {
 const defaultBody = {
   threadId: "thread-1",
   messages: [{ role: "user", content: "Hello" }],
-  lessonMode: false,
+  forwardedProps: {
+    guitarNeck: {
+      mode: "free",
+      intent: "message",
+    },
+  },
 };
 
 // ─── Tests ──────────────────────────────────────────────────────────────
@@ -110,7 +115,9 @@ describe("POST /api/chat/ag-ui", () => {
 
   it("returns 400 when no user message", async () => {
     const res = await request(app).post("/api/chat/ag-ui").send({
-      threadId: "thread-1", messages: [], lessonMode: false,
+      threadId: "thread-1",
+      messages: [],
+      forwardedProps: { guitarNeck: { mode: "free", intent: "message" } },
     });
     expect(res.status).toBe(400);
   });
@@ -209,37 +216,44 @@ describe("POST /api/chat/ag-ui", () => {
 
   // ─── Lesson mode & pause ─────────────────────────────────────────────
 
-  it("accepts lessonMode with forwardedProps.guitarNeck as domainState", async () => {
+  it("accepts lesson mode with forwardedProps.guitarNeck.mode=lesson", async () => {
     const lessonBody = {
       threadId: "thread-1",
       messages: [{ role: "user", content: "Start lesson" }],
-      lessonMode: true,
-      lessonId: "lesson-1",
       forwardedProps: {
         guitarNeck: {
-          mode: "scale",
-          aiModeEnabled: false,
-          displayMode: null,
-          rootNote: "C",
-          patternName: "major",
-          fretRange: { min: 0, max: 12 },
-          enabledStrings: [true, true, true, true, true, true],
-          markerDisplayMode: "interval-colors",
-          exerciseMode: true,
+          mode: "lesson",
+          lessonId: "lesson-1",
+          intent: "lesson-start",
+          domainState: {
+            mode: "scale",
+            aiModeEnabled: false,
+            displayMode: null,
+            rootNote: "C",
+            patternName: "major",
+            fretRange: { min: 0, max: 12 },
+            enabledStrings: [true, true, true, true, true, true],
+            markerDisplayMode: "interval-colors",
+            exerciseMode: true,
+          },
         },
       },
     };
-    // Verify the handler accepts the body (doesn't 400)
     const res = await request(app).post("/api/chat/ag-ui").send(lessonBody);
     expect(res.status).toBe(200);
   });
 
-  it("handles resume type", async () => {
+  it("handles resume intent", async () => {
     const resumeBody = {
       threadId: "thread-1",
-      messages: [{ role: "user", content: "resume" }],
-      type: "resume",
-      lessonMode: false,
+      messages: [],
+      forwardedProps: {
+        guitarNeck: {
+          mode: "free",
+          intent: "resume",
+          resumePayload: { interruptId: "pause-1", status: "resolved" },
+        },
+      },
     };
     const res = await request(app).post("/api/chat/ag-ui").send(resumeBody);
     expect(res.status).toBe(200);

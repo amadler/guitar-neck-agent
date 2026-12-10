@@ -92,26 +92,37 @@ chatRouter.post("/ag-ui", requireAuth, async (req, res) => {
   // ── Parse AG-UI RunAgentInput ──────────────────────────────────────
   const threadId = body.threadId as string | undefined;
   const messages = body.messages as Array<{ role: string; content: string }> | undefined;
-  const lessonMode = Boolean(body.lessonMode);
-  const lessonId = body.lessonId as string | undefined;
-  const type = (body.type as string | undefined) ?? "message";
   const forwardedProps = body.forwardedProps as Record<string, unknown> | undefined;
+  const guitarNeck = forwardedProps?.guitarNeck as Record<string, unknown> | undefined;
 
-  // Read domainState from forwardedProps.guitarNeck (AG-UI convention)
-  // or from the top-level domainState field
-  const domainState = (body.domainState ??
-    (forwardedProps?.guitarNeck as DomainState | undefined)) as DomainState | undefined;
+  // Read lesson mode from forwardedProps.guitarNeck.mode (AG-UI convention)
+  const lessonMode = guitarNeck?.mode === "lesson";
+  const lessonId = (guitarNeck?.lessonId as string | undefined) ?? (body.lessonId as string | undefined);
 
-  // Extract text from the last user message
-  let userMessage: { role: string; content: string } | undefined;
+  // Read intent from forwardedProps.guitarNeck.intent
+  const intent = (guitarNeck?.intent as string | undefined) ?? "message";
+
+  // Read domainState from forwardedProps.guitarNeck.domainState (AG-UI convention)
+  const domainState = (guitarNeck?.domainState as DomainState | undefined) ?? DEFAULT_DOMAIN_STATE;
+
+  // For resume, the text comes from the resume payload, not from messages
+  // Resume uses Command({ resume: payload }) where payload is the resume data
+  const isResume = intent === "resume" || body.type === "resume";
+
+  // Extract text from the last user message (for non-resume requests)
+  let text = "";
   if (messages && messages.length > 0) {
     for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === "user") { userMessage = messages[i]; break; }
+      if (messages[i].role === "user") { text = messages[i].content; break; }
     }
-    if (!userMessage) userMessage = messages[0];
+    if (!text && messages.length > 0) text = messages[0].content;
   }
-  const text = userMessage?.content ?? "";
-  if (!text) { res.status(400).json({ error: "No user message found" }); return; }
+
+  // Resume requests may have empty text — that's OK, the resume payload is in forwardedProps
+  if (!text && !isResume) {
+    res.status(400).json({ error: "No user message found" });
+    return;
+  }
 
   // ── Thread ownership check ─────────────────────────────────────────
   const threadCheck = await chatService.findOrCreateThread(threadId, userId, lessonId);
@@ -172,8 +183,8 @@ chatRouter.post("/ag-ui", requireAuth, async (req, res) => {
       apiKey, model: process.env.OPENROUTER_MODEL!, interactionDensity,
     });
 
-    const input = type === "resume"
-      ? new Command({ resume: text })
+    const input = isResume
+      ? new Command({ resume: text || JSON.stringify(guitarNeck?.resumePayload ?? {}) })
       : { messages: [new HumanMessage(text)] };
 
     const stream = await agent.streamEvents(input, {
@@ -196,11 +207,16 @@ chatRouter.post("/ag-ui", requireAuth, async (req, res) => {
 
     // ── RUN_FINISHED ────────────────────────────────────────────────
     if (stream.interrupted) {
-      // TODO: extract actual pause IDs from stream metadata when available
+      // Extract pause IDs from stream metadata
+      // stream.interrupts may contain [{ interruptId, message }] from DeepAgent
+      const interrupts = (stream as any).interrupts?.map?.((i: any) => ({
+        id: i.interruptId ?? i.id,
+        message: i.message ?? i.prompt ?? "",
+      })) ?? [];
       emit({
         type: EventType.RUN_FINISHED,
         threadId, runId,
-        outcome: { type: "interrupt", interrupts: [] },
+        outcome: { type: "interrupt", interrupts },
       });
     } else {
       emit({
